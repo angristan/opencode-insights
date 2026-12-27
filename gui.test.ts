@@ -163,7 +163,10 @@ test("filters survive resizing across the wide layout breakpoint", () => {
 
 test("only the active dashboard requests aggregate stats from the routed server", () => {
   const { render, reads, opened, command, panel } = fixture()
-  expect(command.slash.name).toBe("local-stats")
+  expect(command.slash.name).toBe("insights")
+  expect(command.title).toBe("Show Insights")
+  expect(panel.title).toBe("Insights")
+  expect(panel.mobile.title).toBe("Insights")
   command.run()
   expect(opened).toEqual([panel.id])
   expect(render(440, false)).toBeNull()

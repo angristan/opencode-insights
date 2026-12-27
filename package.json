@@ -1,7 +1,10 @@
 {
-  "name": "opencode-usage",
+  "name": "opencode-insights",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
+  "repository": "github:angristan/opencode-insights",
+  "files": ["gui", "LICENSE.icons"],
   "exports": {
     "./gui-experimental": "./gui/plugin.toml"
   }

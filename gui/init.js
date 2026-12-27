@@ -221,14 +221,14 @@ module.exports = plugin.defineWindow(ctx => {
   }
 
   ctx.AddCommand({
-    id: "open", title: "Show local usage", requiresSession: true,
-    keywords: "activity cost tokens models tools statistics", slash: { name: "local-stats" },
+    id: "open", title: "Show Insights", requiresSession: true,
+    keywords: "usage activity cost tokens models tools statistics", slash: { name: "insights" },
     run: () => layout.OpenPanel("dashboard"),
   })
   ctx.AddPanel({
-    id: "dashboard", title: "Local usage", icon: "usage-bars", pane: "side",
+    id: "dashboard", title: "Insights", icon: "usage-bars", pane: "side",
     description: "Tool calls, activity, tokens and reported cost on this server",
-    mobile: { title: "Local usage", kind: "menu", order: 70, icon: "usage-bars" },
+    mobile: { title: "Insights", kind: "menu", order: 70, icon: "usage-bars" },
     onFocus: refresh,
     onClose: stopTimers,
     render(view, props) {
