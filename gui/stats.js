@@ -5,7 +5,7 @@ function period(now, count) {
     ? Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" : "UTC"
   const today = new Date(now)
   const days = []
-  let from
+  const starts = []
   for (let i = count - 1; i >= 0; i--) {
     const date = zone === "UTC"
       ? new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - i))
@@ -15,9 +15,9 @@ function period(now, count) {
     const ms = date.getTime()
     const offset = zone === "UTC" ? 0 : date.getTimezoneOffset() * 60000
     days.push(new Date(ms - offset).toISOString().slice(0, 10))
-    if (i === count - 1) from = ms
+    starts.push(ms)
   }
-  return { from, days, zone }
+  return { from: starts[0], starts, days, zone }
 }
 
 function validTokens(t) {
@@ -66,4 +66,67 @@ function summarize(data, days) {
   }
 }
 
-module.exports = { period, summarize }
+function tokenTotal(t) {
+  return t.input + t.output + t.reasoning + t.cache.read + t.cache.write
+}
+
+// The range endpoint only breaks responses down by day. Ask for the other
+// two measures together, with at most two pending reads in the current view.
+// Resource redraws the view when a read completes. Keep only the numbers.
+function dailyUsage(server, context, data, cache) {
+  const { serverId, path, period, version } = context
+  const { starts, days } = period
+  const today = days.length - 1
+  const total = tokenTotal(data.tokens)
+  const values = new Array(days.length)
+  let pending = 0, tokens = 0, cost = 0
+  let failed = false
+  const reconciled = () => tokens === total && Math.abs(cost - data.cost) < 1e-8
+
+  function read(i) {
+    const start = starts[i]
+    const end = starts[i + 1] ?? data.range?.to
+    const stamp = i === today ? version : start + ":" + context.revision
+    let row = cache.get(start)
+    if (row?.stamp !== stamp) {
+      if (pending >= 2 || failed) return
+      const url = path + "&from=" + start + (end > start ? "&to=" + end : "")
+      const result = server.Resource(url, stamp, { server: serverId })
+      if (result.status === "loading") {
+        pending++
+        return
+      }
+      const value = result.json?.data ?? result.json
+      if (result.status !== "ready" || !validTokens(value?.tokens) || !Number.isFinite(value.cost)) {
+        failed = true
+        return
+      }
+      row = { stamp, tokens: tokenTotal(value.tokens), cost: value.cost }
+      cache.set(start, row)
+    }
+    values[i] = row
+    tokens += row.tokens
+    cost += row.cost
+  }
+
+  // Fetch active days first. Compaction can also use tokens on a day with
+  // no responses, so skip the other dates only if the totals reconcile.
+  const quiet = []
+  for (let i = today; i >= 0; i--) {
+    if (data.daily[i].steps) read(i)
+    else quiet.push(i)
+  }
+  if (!failed && !pending) {
+    if (reconciled()) {
+      for (const i of quiet) values[i] = { tokens: 0, cost: 0 }
+    } else {
+      for (const i of quiet) read(i)
+    }
+  }
+  if (failed) return { status: "error" }
+  if (pending) return { status: "loading" }
+  if (!reconciled()) return { status: "mismatch" }
+  return { status: "ready", values }
+}
+
+module.exports = { period, summarize, tokenTotal, dailyUsage }

@@ -3,8 +3,8 @@ import { runInNewContext } from "node:vm"
 
 const src = await Bun.file(import.meta.dir + "/gui/init.js").text()
 const statsSrc = await Bun.file(import.meta.dir + "/gui/stats.js").text()
+const chartSrc = await Bun.file(import.meta.dir + "/gui/chart.js").text()
 const now = Date.parse("2026-03-30T12:23:00Z")
-const clock = class extends Date { static now() { return now } }
 
 function statsModule(intl = Intl) {
   const module = { exports: {} as any }
@@ -17,14 +17,17 @@ function model(providerID, id, steps, variant = "default") {
   return { model: { providerID, id, variant }, steps, cost: 0.002, tokens }
 }
 const data = {
-  sessions: 2, subagents: 1, prompts: 4, steps: 15, cost: 0.015,
+  range: { to: now }, sessions: 2, subagents: 1, prompts: 4, steps: 15, cost: 0.015,
   tokens: { ...tokens, input: 3400, output: 780, reasoning: 150, cache: { read: 23000, write: 0 } },
   activity: [{ date: "2026-03-24", steps: 5 }, { date: "2026-03-30", steps: 10 }],
   models: [model("alpha", "shared", 4), model("beta", "shared", 6), model("alpha", "shared", 5, "high")],
 }
 
 function fixture() {
+  let time = now, frame
+  const clock = class extends Date { static now() { return time } }
   const reads = [], opened = []
+  let dayResult, reduced = false
   let panel, command, generation = 0, version = 0, timer, dispose, visible = true
   let response = { status: "ready", json: { data } }
   let session = { id: "s1", projectId: "p/a&b", serverId: "one" }
@@ -45,13 +48,17 @@ function fixture() {
     icon: (icon, props) => ({ kind: "icon", icon, ...props }),
     box: props => ({ kind: "box", ...props }),
     canvas: props => ({ kind: "canvas", ...props }),
+    tabs: props => ({ kind: "tabs", ...props }),
     segmented: props => ({ kind: "segmented", ...props }),
   }
   const environment = {
+    App: { ReducedMotion: () => reduced },
     Server: {
       EncodeUri: encodeURIComponent,
       Resource(path, version, options) {
         reads.push({ path, version, ...options })
+        const params = new URL(path, "https://example.test").searchParams
+        if (params.has("to")) return dayResult(Number(params.get("from")), Number(params.get("to")))
         return { ...response, generation }
       },
     },
@@ -65,9 +72,17 @@ function fixture() {
     },
   }
   const modules = { "@opencode/ui": ui, "@opencode/plugin": { defineWindow: fn => fn }, "./stats.js": statsModule() }
+  const chart = { exports: null as any }
+  runInNewContext(chartSrc, { module: chart, require: name => modules[name] })
+  modules["./chart.js"] = chart.exports
   const module = { exports: null as any }
   runInNewContext(src, { module, Date: clock, require: name => modules[name],
-    setTimeout: fn => { timer = fn; return 1 }, clearTimeout: () => { timer = undefined } })
+    setTimeout: (fn, delay) => {
+      if (delay === 16) { frame = fn; return 2 }
+      timer = fn
+      return 1
+    },
+    clearTimeout: id => { if (id === 2) frame = undefined; else timer = undefined } })
   module.exports({
     Disposing: { Connect: fn => { dispose = fn } },
     GetService: name => environment[name],
@@ -82,7 +97,9 @@ function fixture() {
   } }
   const render = (width = 440, active = true) => panel.render(view, { width, active, sessionId: session.id })
   return { panel, command, reads, opened, render,
+    frame: () => frame, advance(ms) { time += ms; const tick = frame; frame = undefined; tick?.() },
     timer: () => timer, dispose, version: () => version, hide: () => { visible = false },
+    daily: fn => { dayResult = fn }, reduce: () => { reduced = true },
     route: value => { session = value },
     set: value => { response = value; generation++ },
   }
@@ -121,9 +138,9 @@ test("only the active dashboard requests aggregate stats from the routed server"
   expect(url.pathname).toBe("/api/experimental/session/stats")
   expect(url.searchParams.get("tools")).toBe("none")
   expect(url.searchParams.has("project")).toBe(false)
-  expect(texts(tree)).toContain("3.4K")
-  expect(texts(tree)).toContain("23K")
-  expect(texts(tree)).toContain("$0.02")
+  expect(texts(tree)).toContain("3.4K tokens")
+  expect(texts(tree)).toContain("23K tokens")
+  expect(texts(tree)).toContain("$0.02 USD")
   expect(render()).toBe(tree)
   find(tree, "Refresh usage").onPress()
   render()
@@ -155,20 +172,22 @@ test("project and range controls follow the routed session without leaking previ
   const { render, reads, route, set } = fixture()
   find(render(), "scope").onChange({ value: "project" })
   render(224)
-  expect(reads.at(-1).path).toEndWith("&project=p%2Fa%26b")
+  expect(reads.at(-1).path).toContain("&project=p%2Fa%26b")
   for (const days of ["30", "90", "7"]) {
     find(render(224), "range").onChange({ value: days })
     const chart = find(render(224), "daily")
-    expect(chart.viewBox).toEqual([196, 86])
+    expect(chart.viewBox).toEqual([170, 114])
     expect(chart.shapes.filter(s => s.kind === "rect")).toHaveLength(Number(days))
     expect(reads.at(-1).path).toContain("from=" + statsModule().period(now, Number(days)).from)
   }
   route({ id: "s1", serverId: "two", projectId: "other" })
   set({ status: "loading" })
   expect(texts(render())).toContain("Loading usage…")
+  expect(find(render(), "measure").value).toBe("responses")
+  expect(find(render(), "daily")).toBeUndefined()
   expect(texts(render())).not.toContain("shared")
   expect(reads.at(-1).server).toBe("two")
-  expect(reads.at(-1).path).toEndWith("&project=other")
+  expect(reads.at(-1).path).toContain("&project=other")
   route({ id: "s2", serverId: "two" })
   expect(find(render(), "scope")).toBeUndefined()
   expect(reads.at(-1).path).not.toContain("project=")
@@ -182,26 +201,26 @@ test("chart includes inactive days and allows inspection without changing the re
   expect(bars[0].rect[3]).toBe(bars[6].rect[3] / 2)
   expect(bars[2].fill).toBe("border-weak")
   chart.onPointerMove({ nx: 0.3 })
-  expect(texts(render()).join(" ")).toContain("2026-03-26 0")
+  expect(texts(render()).join(" ")).toContain("2026-03-26 0 responses")
   chart.onPointerDown({ nx: 1 })
-  expect(texts(render()).join(" ")).toContain("2026-03-30 10")
+  expect(texts(render()).join(" ")).toContain("2026-03-30 10 responses")
   chart.onHover({ entered: false })
-  expect(texts(render()).join(" ")).toContain("Model steps 15")
+  expect(texts(render()).join(" ")).toContain("7 days 15 responses")
   expect(reads.at(-1).version).toBe(reads[0].version)
 })
 
 test("model rows merge variants, separate providers and show the selected breakdown", () => {
   const { render } = fixture()
   const model = find(render(), "Expand alpha / shared")
-  expect(texts(model)).toEqual(["shared", "alpha", "9"])
-  expect(texts(find(render(), "Expand beta / shared"))).toEqual(["shared", "beta", "6"])
-  expect(texts(render())).not.toContain("2.2K")
+  expect(texts(model)).toEqual(["shared", "alpha", "9 responses"])
+  expect(texts(find(render(), "Expand beta / shared"))).toEqual(["shared", "beta", "6 responses"])
+  expect(texts(render())).not.toContain("2.2K tokens")
   model.onPress()
-  expect(texts(render())).toContain("2.2K")
-  expect(texts(render())).toContain("<$0.01")
-  expect(texts(render())).toContain("15K")
+  expect(texts(render())).toContain("2.2K tokens")
+  expect(texts(render())).toContain("<$0.01 USD")
+  expect(texts(render())).toContain("15K tokens")
   find(render(), "Collapse alpha / shared").onPress()
-  expect(texts(render())).not.toContain("2.2K")
+  expect(texts(render())).not.toContain("2.2K tokens")
 })
 
 test("separates unavailable data, empty activity and prompt-only sessions", () => {
@@ -217,15 +236,16 @@ test("separates unavailable data, empty activity and prompt-only sessions", () =
   expect(texts(render())).toContain("No activity in this period.")
   set({ status: "ready", json: { ...empty, sessions: 1, prompts: 1 } })
   expect(texts(render()).join(" ")).toContain("Prompts 1")
-  expect(texts(render())).not.toContain("Steps by model")
+  expect(texts(render())).not.toContain("Responses by model")
   set({ status: "ready", json: { ...empty, tokens: { ...empty.tokens, input: 123 } } })
   expect(texts(render()).join(" ")).toContain("Input 123")
-  expect(texts(render())).not.toContain("Steps by model")
+  expect(texts(render())).not.toContain("Responses by model")
 })
 
 test("UTC fallback includes today and crosses year boundaries", () => {
   const { period } = statsModule(null)
   expect(period(Date.parse("2026-01-02T00:01Z"), 3)).toEqual({
+    starts: ["2025-12-31", "2026-01-01", "2026-01-02"].map(d => Date.parse(d + "T00:00Z")),
     from: Date.parse("2025-12-31T00:00Z"), zone: "UTC", days: ["2025-12-31", "2026-01-01", "2026-01-02"],
   })
 })
@@ -236,4 +256,182 @@ test("local day boundaries follow the provider of calendar dates", () => {
   expect(result.days).toEqual(["2026-03-24", "2026-03-25", "2026-03-26", "2026-03-27", "2026-03-28", "2026-03-29", "2026-03-30"])
   expect(result.from).toBe(new Date(2026, 2, 24).getTime())
   if (result.zone === "Europe/Paris") expect(result.from).toBe(Date.parse("2026-03-23T23:00Z"))
+})
+
+test("the chart, icon and disclosure use stable keys and respect reduced motion", async () => {
+  const { render, panel, reduce } = fixture()
+  expect(panel.icon).toBe("usage-bars")
+  expect(panel.mobile.icon).toBe(panel.icon)
+  expect(await Bun.file(import.meta.dir + "/gui/icons/" + panel.icon + ".svg").text()).toContain("currentColor")
+  const tree = render()
+  expect(texts(find(tree, "axis"))).toEqual(["20", "15", "10", "5", "0"])
+  expect(find(tree, "plot-responses-7-all").enter).toContain("fade")
+  find(tree, "daily").onPointerMove({ nx: 0.25 })
+  expect(find(render(), "plot-responses-7-all")).toBeDefined()
+  find(render(), "Expand alpha / shared").onPress()
+  expect(find(render(), "details").enter).toContain("fade")
+  expect(find(render(), "arrow").rotate).toBe(90)
+  reduce()
+  expect(find(render(), "details").enter).toBe("none")
+  expect(find(render(), "plot-responses-7-all").enter).toBe("none")
+  expect(find(render(), JSON.stringify(["alpha", "shared"])).layout).toBe(false)
+})
+
+test("uncached plots fade on the frame clock, stop on close and skip motion when requested", () => {
+  const { set, render, panel, frame, advance, reduce } = fixture()
+  function load() {
+    set({ status: "loading" })
+    render()
+    set({ status: "ready", json: data })
+    return find(render(), "plot-responses-7-all")
+  }
+  const plot = load()
+  expect(plot.enter).toBe("none")
+  expect(plot.opacity).toBeLessThan(1)
+  advance(64)
+  expect(find(render(), plot.key).opacity).toBeGreaterThan(plot.opacity)
+  advance(90)
+  expect(find(render(), plot.key).opacity).toBe(1)
+  expect(frame()).toBeUndefined()
+  find(render(), "range").onChange({ value: "30" })
+  load()
+  expect(frame()).toBeDefined()
+  panel.onClose()
+  expect(frame()).toBeUndefined()
+  reduce()
+  find(render(), "range").onChange({ value: "7" })
+  expect(load().opacity).toBe(1)
+  expect(frame()).toBeUndefined()
+})
+
+function dailyResult(input, cost) {
+  return { status: "ready", json: { data: { cost,
+    tokens: { input, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  } } }
+}
+
+test("daily tokens and USD share reads, keep quiet days and separate project caches", () => {
+  const { render, reads, daily } = fixture()
+  const { starts } = statsModule().period(now, 7)
+  const dayReads = () => reads.filter(r => r.path.includes("&to="))
+  daily((from, to) => {
+    expect(to).toBe(starts[starts.indexOf(from) + 1] ?? now)
+    return from === starts[0] ? dailyResult(7330, 0.003) : dailyResult(20000, 0.012)
+  })
+  find(render(), "measure").onChange({ value: "tokens" })
+  expect(dayReads()).toHaveLength(0)
+  const tree = render()
+  expect(texts(find(tree, "readout"))).toEqual(["7 days", "27.3K tokens"])
+  expect(dayReads()).toHaveLength(2)
+  expect(find(tree, "daily").shapes.slice(-7).map(s => s.rect[3])).toEqual([36.65, 0, 0, 0, 0, 0, 100])
+  find(tree, "measure").onChange({ value: "cost" })
+  const cost = render()
+  expect(texts(find(cost, "axis"))).toEqual(["$0.02", "$0.015", "$0.01", "$0.005", "$0"])
+  find(cost, "daily").onPointerDown({ nx: 0 })
+  expect(texts(find(render(), "readout"))).toEqual(["2026-03-24", "$0.003 USD"])
+  expect(dayReads()).toHaveLength(2)
+  find(render(), "scope").onChange({ value: "project" })
+  render()
+  expect(dayReads()).toHaveLength(4)
+  for (const r of dayReads().slice(-2)) {
+    expect(r.path).toContain("&project=p%2Fa%26b&")
+    expect(r.path).toContain("tools=none")
+    expect(r.server).toBe("one")
+  }
+})
+
+test("loading and failed daily reads leave the rest of the dashboard usable", () => {
+  const { render, daily, set } = fixture()
+  find(render(), "measure").onChange({ value: "tokens" })
+  daily(() => ({ status: "loading" }))
+  expect(texts(render())).toContain("Loading daily totals…")
+  expect(texts(render())).toContain("Responses by model")
+  daily(() => ({ status: "error" }))
+  expect(texts(render())).toContain("Daily totals unavailable. Try refreshing.")
+  find(render(), "Refresh usage").onPress()
+  daily(from => from === new Date(2026, 2, 30).getTime() ? dailyResult(20000, 0.012) : dailyResult(7330, 0.003))
+  const old = find(render(), "daily").shapes.at(-1).rect[3]
+  find(render(), "Refresh usage").onPress()
+  set({ status: "loading" })
+  expect(find(render(), "daily").shapes.at(-1).rect[3]).toBe(old)
+  daily(() => ({ status: "loading" }))
+  set({ status: "ready", json: { ...data, tokens: { ...data.tokens, input: 4400 } } })
+  expect(find(render(), "daily").shapes.at(-1).rect[3]).toBe(old)
+  expect(texts(find(render(), "readout"))).toContain("27.3K tokens")
+  expect(texts(render())).toContain("3.4K tokens")
+  daily(from => from === new Date(2026, 2, 30).getTime() ? dailyResult(8330, 0.003) : dailyResult(20000, 0.012))
+  expect(find(render(), "daily").shapes.at(-1).rect[3]).toBeLessThan(old)
+  expect(texts(find(render(), "readout"))).toContain("28.3K tokens")
+  expect(texts(render())).toContain("4.4K tokens")
+})
+
+test("a refreshed total rechecks changed history once and never plots inconsistent figures", () => {
+  const { render, daily, set, advance, timer, reads } = fixture()
+  const { starts } = statsModule().period(now, 7)
+  let input = 7330
+  daily(from => from === starts[6] ? dailyResult(20000, 0.012)
+    : from === starts[0] ? dailyResult(input, 0.003) : dailyResult(0, 0))
+  find(render(), "measure").onChange({ value: "tokens" })
+  expect(find(render(), "daily").shapes[5].rect[3]).toBe(36.65)
+  input = 8330
+  advance(60000)
+  timer()()
+  set({ status: "ready", json: { ...data, tokens: { ...data.tokens, input: 4400 } } })
+  expect(find(render(), "daily").shapes[5].rect[3]).toBe(41.65)
+  const past = () => reads.filter(r => r.path.includes("&from=" + starts[0] + "&to="))
+  expect(past()).toHaveLength(2)
+  expect(past()[0].version).not.toEqual(past()[1].version)
+  advance(60000)
+  timer()()
+  set({ status: "ready", json: { ...data, cost: 9 } })
+  expect(texts(render()).join(" ")).toContain("Daily figures don’t match the total")
+  expect(find(render(), "daily")).toBeUndefined()
+  expect(past()).toHaveLength(3)
+})
+
+test("daily reads limit concurrency and include tokens on days without responses", () => {
+  const { render, daily, set } = fixture()
+  set({ status: "ready", json: { ...data, activity: [], steps: 0, models: [] } })
+  let pending = 0
+  daily(() => { pending++; return { status: "loading" } })
+  find(render(), "measure").onChange({ value: "tokens" })
+  render()
+  expect(pending).toBe(2)
+  daily(from => from === new Date(2026, 2, 29).getTime() ? dailyResult(27330, 0.015) : dailyResult(0, 0))
+  const bars = find(render(), "daily").shapes.slice(-7)
+  expect(bars[5].rect[3]).toBeGreaterThan(0)
+  expect(bars.filter(b => b.rect[3])).toHaveLength(1)
+})
+
+test("90 daily reads settle in pairs across DST and reuse completed weeks", () => {
+  const { dailyUsage, period } = statsModule()
+  const scope = { serverId: "one", path: "/stats?tools=none", version: "first", revision: 0 }
+  const cache = new Map(), pending = new Set(), completed = new Set()
+  const server = { Resource(path) {
+    const params = new URL(path, "https://example.test").searchParams
+    const start = Number(params.get("from"))
+    const finish = Number(params.get("to"))
+    const next = new Date(start)
+    next.setDate(next.getDate() + 1)
+    expect(finish).toBe(Math.min(next.getTime(), now))
+    if (completed.has(start)) return dailyResult(1, 0)
+    pending.add(start)
+    return { status: "loading" }
+  } }
+  function load(n, version) {
+    return dailyUsage(server, { ...scope, version, period: period(now, n) }, {
+      range: { to: now }, daily: Array(n).fill({ steps: 1 }), cost: 0,
+      tokens: { input: n, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    }, cache)
+  }
+  for (let i = 0; i < 45; i++) {
+    expect(load(90, "first").status).toBe("loading")
+    expect(pending.size).toBe(2)
+    for (const date of pending) completed.add(date)
+    pending.clear()
+  }
+  expect(load(90, "first").values).toHaveLength(90)
+  completed.clear()
+  expect(load(7, "second").status).toBe("loading")
+  expect([...pending]).toEqual([new Date(2026, 2, 30).getTime()])
 })

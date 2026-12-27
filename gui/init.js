@@ -1,6 +1,7 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
-const { period, summarize } = require("./stats.js")
+const chart = require("./chart.js")
+const { period, summarize, tokenTotal, dailyUsage } = require("./stats.js")
 
 const body = { size: 13, lineHeight: 18, tracking: -0.04, color: "text-chrome" }
 const muted = { size: 12, lineHeight: 16, color: "text-muted" }
@@ -21,63 +22,51 @@ function section(title, rows) {
   ])
 }
 
-function chart(data, width, state, changed, number) {
-  const days = data.daily
-  const peak = Math.max(...days.map(day => day.steps))
-  const step = width / days.length
-  const bar = Math.min(30, step * 0.72)
-  const shapes = []
-  for (const y of [2, 43, 84]) {
-    shapes.push({ kind: "line", from: [0, y], to: [width, y], color: "border-weak", width: 1 })
-  }
-  days.forEach((day, i) => {
-    const h = Math.max(2, 82 * day.steps / (peak || 1))
-    shapes.push({
-      kind: "rect", rect: [step * (i + 0.5) - bar / 2, 84 - h, bar, h],
-      radius: Math.min(bar / 2, h / 2, 3),
-      fill: !day.steps ? "border-weak" : state.day == null || state.day === i ? "icon-base" : "icon-weak",
-    })
-  })
-  function inspect({ nx, inside }) {
-    const i = inside === false || !Number.isFinite(nx) ? null
-      : Math.max(0, Math.min(days.length - 1, Math.floor(nx * days.length)))
-    if (state.day === i) return
-    state.day = i
-    changed.Fire()
-  }
-  const selected = days[state.day]
-  const label = number(data.steps) + " model steps over " + days.length + " days. Peak: " +
-    number(peak) + " steps in a day."
-  return ui.col({ w: "full", gap: 6 }, [
-    metric(selected ? selected.date : "Model steps", number(selected ? selected.steps : data.steps),
-      "One assistant step per model response, including subagents. A prompt can take several steps."),
-    ui.canvas({
-      key: "daily", role: "img", label, w: "full", h: 86, viewBox: [width, 86], shapes,
-      onPointerMove: inspect, onPointerDown: inspect,
-      onHover: event => { if (!event.entered) inspect({}) },
-    }),
-    ui.row({ w: "full", justify: "between" }, [
-      ui.text(days[0].date.slice(5), muted),
-      ui.text("Today", muted),
-    ]),
-  ])
-}
-
 module.exports = plugin.defineWindow(ctx => {
+  const app = ctx.GetService("App")
   const server = ctx.GetService("Server")
   const sessions = ctx.GetService("Sessions")
   const layout = ctx.GetService("Layout")
   const i18n = ctx.GetService("I18n")
   const changed = ctx.CreateSignal()
-  const state = { days: "7", scope: "all", model: null, day: null, version: 0 }
+  const history = new Map()
+  let snapshot, revision = 0
+  const state = { mode: "responses", days: "7", scope: "all", model: null, day: null, version: 0 }
   const number = n => i18n.Number(n)
-  let timer
+  let timer, frame, pendingPlot, activePlot
 
-  function stopTimer() {
+  function stopFade() {
+    if (frame != null) clearTimeout(frame)
+    frame = activePlot = pendingPlot = undefined
+    state.opacity = 1
+  }
+
+  function stopTimers() {
     clearTimeout(timer)
     timer = undefined
+    stopFade()
   }
-  ctx.Disposing.Connect(stopTimer)
+  ctx.Disposing.Connect(stopTimers)
+
+  // OpenCode applies completed Resource reads without native transitions.
+  // Fade a newly loaded plot on the frame clock; cached switches use enter.
+  function transition(id, loading, ready, motion) {
+    if (motion && ready && activePlot === id) return
+    const reveal = motion && ready && pendingPlot === id
+    stopFade()
+    if (motion && loading) pendingPlot = id
+    if (!reveal) return
+    activePlot = id
+    state.opacity = 0.2
+    const start = Date.now()
+    function tick() {
+      const t = Math.min(1, Math.max(0, (Date.now() - start) / 140))
+      state.opacity = 1 - 0.8 * (1 - t) ** 2
+      frame = t < 1 ? setTimeout(tick, 16) : undefined
+      changed.Fire()
+    }
+    frame = setTimeout(tick, 16)
+  }
 
   // Only the visible panel needs a fresh snapshot. A hidden tab stops
   // scheduling redraws and fetches again on focus.
@@ -95,33 +84,43 @@ module.exports = plugin.defineWindow(ctx => {
     changed.Fire()
   }
 
-  function compact(n) {
+  function compact(n, digits = 1) {
     const suffix = ["", "K", "M", "B", "T"]
     let index = 0
     while (n >= 999.95 && index < suffix.length - 1) {
       n /= 1000
       index++
     }
-    return i18n.Number(n, { maxFraction: 1 }) + suffix[index]
+    return i18n.Number(n, { maxFraction: digits }) + suffix[index]
+  }
+
+  const format = {
+    compact: n => compact(n, 2),
+    responses: n => number(n) + (n === 1 ? " response" : " responses"),
+    tokens: n => compact(n) + (n === 1 ? " token" : " tokens"),
+    cost: n => (n > 0 && n < 0.01 ? "<$0.01" : i18n.Number(n, { style: "currency", currency: "USD" })) + " USD",
+    tickCost: n => "$" + i18n.Number(n, { maxFraction: 7 }),
   }
 
   function breakdown({ tokens, cost }) {
-    const value = cost > 0 && cost < 0.01 ? "<$0.01" : i18n.Number(cost, { style: "currency", currency: "USD" })
+    function amount(label, n) {
+      return metric(label, format.tokens(n), number(n) + (n === 1 ? " token" : " tokens"))
+    }
     return [
-      metric("Input", compact(tokens.input), number(tokens.input) + " uncached input tokens"),
-      metric("Output", compact(tokens.output), number(tokens.output) + " visible output tokens"),
-      metric("Reasoning", compact(tokens.reasoning), number(tokens.reasoning)),
-      metric("Cache reads", compact(tokens.cache.read), number(tokens.cache.read)),
-      metric("Cache writes", compact(tokens.cache.write), number(tokens.cache.write)),
-      metric("Reported cost", value, "OpenCode may estimate cost from catalog prices. Subscription usage can appear as $0."),
+      amount("Input", tokens.input),
+      amount("Output", tokens.output),
+      amount("Reasoning", tokens.reasoning),
+      amount("Cache reads", tokens.cache.read),
+      amount("Cache writes", tokens.cache.write),
+      metric("Reported cost", format.cost(cost), "OpenCode may estimate cost from catalog prices. Subscription usage can appear as $0."),
     ]
   }
 
-  function modelRow(model, total) {
+  function modelRow(model, total, motion) {
     const open = state.model === model.key
     const share = total ? Math.min(1, model.steps / total) : 0
     const title = model.provider + " / " + model.id
-    return ui.col({ key: model.key, w: "full", gap: 7 }, [
+    return ui.col({ key: model.key, w: "full", gap: 7, layout: motion }, [
       ui.col({
         ...button, label: (open ? "Collapse " : "Expand ") + title, help: title,
         w: "full", gap: 6, py: 6, px: 6, mx: -6,
@@ -132,15 +131,19 @@ module.exports = plugin.defineWindow(ctx => {
             ui.text(model.id, { ...body, truncate: true }),
             ui.text(model.provider, { ...muted, truncate: true }),
           ]),
-          ui.text(number(model.steps), { ...body, tabular: true }),
-          ui.icon(open ? "chevron-down" : "chevron-right", { size: 12, color: "icon-weak" }),
+          ui.text(format.responses(model.steps), { ...body, tabular: true }),
+          ui.row({ key: "arrow", rotate: open ? 90 : 0 }, [
+            ui.icon("chevron-right", { size: 12, color: "icon-weak" }),
+          ]),
         ]),
         ui.row({ w: "full", h: 4, radius: 2, fill: "surface-3", clip: true }, [
           share > 0 ? ui.box({ grow: share, minW: 1, h: 4, fill: "surface-inverse", radius: 2 }) : null,
           share < 1 ? ui.box({ grow: 1 - share }) : null,
         ]),
       ]),
-      ...(open ? breakdown(model) : []),
+      open ? ui.col({
+        key: "details", gap: 7, w: "full", enter: motion ? "fade spring:0.16:0" : "none", exit: "none",
+      }, breakdown(model)) : null,
     ])
   }
 
@@ -165,7 +168,11 @@ module.exports = plugin.defineWindow(ctx => {
     }) : ui.text("All projects", muted)
     const reload = ui.row({
       ...button, label: "Refresh usage", help: "Refresh usage", w: 26, h: 26, align: "center", justify: "center",
-      onPress: refresh,
+      onPress() {
+        revision++
+        history.clear()
+        refresh()
+      },
     }, [ui.icon("refresh", { size: 14, color: "icon-base" })])
     const row = { w: "full", align: "center", justify: "between" }
     if (width >= 400) return ui.row(row, [projects, range, reload])
@@ -178,14 +185,17 @@ module.exports = plugin.defineWindow(ctx => {
     run: () => layout.OpenPanel("dashboard"),
   })
   ctx.AddPanel({
-    id: "dashboard", title: "Local usage", icon: "window-analytics", pane: "side",
+    id: "dashboard", title: "Local usage", icon: "usage-bars", pane: "side",
     description: "Activity, tokens and reported cost on this server",
-    mobile: { title: "Local usage", kind: "menu", order: 70, icon: "window-analytics" },
+    mobile: { title: "Local usage", kind: "menu", order: 70, icon: "usage-bars" },
     onFocus: refresh,
-    onClose: stopTimer,
+    onClose: stopTimers,
     render(view, props) {
       const session = sessions.Routed()
-      if (!session || session.id !== props.sessionId || props.active === false) return null
+      if (!session || session.id !== props.sessionId || props.active === false) {
+        stopFade()
+        return null
+      }
       schedule()
       const project = session.projectId
       const scope = project ? state.scope : "all"
@@ -199,28 +209,73 @@ module.exports = plugin.defineWindow(ctx => {
         state.period = period(now, Number(state.days))
       }
       const { from, zone, days } = state.period
-      const path = "/api/experimental/session/stats?from=" + from + "&tools=none&timezone=" + server.EncodeUri(zone) +
+      const base = "/api/experimental/session/stats?tools=none&timezone=" + server.EncodeUri(zone) +
         (scope === "project" ? "&project=" + server.EncodeUri(project) : "")
+      const path = base + "&from=" + from
+      const source = JSON.stringify([session.serverId, base])
+      if (state.source !== source) {
+        state.source = source
+        state.model = null
+        history.clear()
+      }
+      // Never show another project's figures. Refreshing the same period
+      // keeps the last snapshot mounted so the scroll position survives.
+      const query = source + ":" + from
+      if (snapshot?.query !== query) snapshot = undefined
       const result = server.Resource(path, version, { server: session.serverId })
-      const key = [version, result.generation, result.status, width, changed.Version(), i18n.Locale().id].join(":")
+      if (result.status === "ready" && (snapshot?.version !== version || snapshot.generation !== result.generation)) {
+        const data = summarize(result.json?.data ?? result.json, days)
+        const previous = snapshot?.daily?.values ? { data: snapshot.data, daily: snapshot.daily } : undefined
+        snapshot = data ? { query, version, generation: result.generation, data, previous } : undefined
+      } else if (result.status === "error") snapshot = undefined
+      const current = snapshot?.data
+      const empty = current && !current.steps && !current.prompts && !current.sessions &&
+        !current.subagents && !current.cost && !tokenTotal(current.tokens)
+      const needsDays = state.mode !== "responses" && current && !empty
+      if (needsDays && result.status === "ready" && (!snapshot.daily || snapshot.daily.status === "loading")) {
+        const read = () => dailyUsage(server, {
+          serverId: session.serverId, path: base, period: state.period, version, revision,
+        }, current, history)
+        snapshot.daily = read()
+        // Deletions and late accounting can change past days. Retry their
+        // cached reads once per aggregate, even across asynchronous redraws.
+        if (snapshot.daily.status === "mismatch" && !snapshot.rechecked) {
+          snapshot.rechecked = true
+          revision++
+          snapshot.daily = read()
+        }
+      }
+      const waiting = needsDays && (!snapshot.daily || snapshot.daily.status === "loading")
+      const shown = waiting && snapshot.previous ? snapshot.previous : snapshot
+      const data = shown?.data
+      const daily = shown?.daily ?? { status: "loading" }
+      const motion = !app.ReducedMotion()
+      const ready = data && !empty && (!needsDays || daily.status === "ready")
+      const loading = !ready && (result.status === "loading" || waiting)
+      transition(query + ":" + state.mode, loading, ready, motion)
+      const key = [version, result.generation, result.status, snapshot?.daily?.status, motion,
+        state.opacity, width, changed.Version(), i18n.Locale().id].join(":")
       return view.Memo("usage", key, () => {
         const rows = [filters(scope, project, width)]
-        const data = result.status === "ready" && summarize(result.json?.data ?? result.json, days)
-        if (!data) {
-          rows.push(ui.text(result.status === "loading" ? "Loading usage…" : "Usage unavailable. Try refreshing.", { ...muted, wrap: true }))
-        } else if (!data.steps && !data.prompts && !data.sessions && !data.subagents && !data.cost &&
-            !data.tokens.input && !data.tokens.output && !data.tokens.reasoning &&
-            !data.tokens.cache.read && !data.tokens.cache.write) {
+        if (!data && result.status === "loading") {
+          rows.push(chart(null, daily, width, state, changed, format, motion))
+        } else if (!data) {
+          rows.push(ui.text("Usage unavailable. Try refreshing.", { ...muted, wrap: true }))
+        } else if (empty) {
           rows.push(ui.text("No activity in this period.", muted))
         } else {
-          rows.push(chart(data, width, state, changed, number))
-          rows.push(ui.col({ w: "full", gap: 8 }, [
-            metric("Prompts", number(data.prompts)), metric("Sessions", number(data.sessions)),
-            metric("Subagents", number(data.subagents)),
+          rows.push(chart(data, daily, width, state, changed, format, motion))
+          rows.push(ui.col({ key: "activity", w: "full", gap: 8 }, [
+            metric("Prompts", number(data.prompts), "Messages you sent in top-level sessions."),
+            metric("Sessions", number(data.sessions), "Top-level conversations with activity."),
+            metric("Subagents", number(data.subagents), "Child conversations with activity."),
           ]))
-          rows.push(section("Tokens and cost", breakdown(data)))
-          if (data.models.length) rows.push(section("Steps by model", [
-            ...data.models.map(model => modelRow(model, data.steps)),
+          rows.push(section("Tokens and cost", [
+            ...breakdown(data),
+            ui.text("K = thousand · M = million · B = billion · T = trillion", { ...muted, wrap: true }),
+          ]))
+          if (data.models.length) rows.push(section("Responses by model", [
+            ...data.models.map(model => modelRow(model, data.steps, motion)),
             ui.text("Totals include compaction. Model rows exclude it.", { ...muted, wrap: true }),
           ]))
         }
