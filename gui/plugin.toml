@@ -1,0 +1,6 @@
+id = "opencode-usage"
+name = "Local usage"
+version = "0.1.0"
+contract = "1.22"
+description = "Daily activity, tokens and reported costs across OpenCode projects and models."
+entry = "init.js"
