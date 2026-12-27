@@ -69,7 +69,7 @@ module.exports = function palette(theme) {
     const top = dark ? mix(fill, [255, 255, 255], 0.06) : fill
     return {
       ink: hex(dot), icon: hex(iconColor(dot, top, target)),
-      fill: hex(fill), top: hex(top), dim: hex(mix(tray, fill, 0.42)),
+      fill: hex(fill), top: hex(top),
       edge: hex(mix(border, dot, dark ? 0.20 : 0.18)),
     }
   }

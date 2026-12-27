@@ -48,7 +48,7 @@ function paletteModule() {
 }
 
 function fixture() {
-  let time = now, frame
+  let time = now, frame, leave
   const clock = class extends Date { static now() { return time } }
   const reads = [], opened = []
   let dayResult, bounded, reduced = false
@@ -111,11 +111,12 @@ function fixture() {
   const module = { exports: null as any }
   runInNewContext(src, { module, Date: clock, require: name => modules[name],
     setTimeout: (fn, delay) => {
+      if (delay === 115) { leave = () => { leave = undefined; fn() }; return 3 }
       if (delay === 16) { frame = fn; return 2 }
       timer = fn
       return 1
     },
-    clearTimeout: id => { if (id === 2) frame = undefined; else timer = undefined } })
+    clearTimeout: id => { if (id === 3) leave = undefined; else if (id === 2) frame = undefined; else timer = undefined } })
   module.exports({
     Disposing: { Connect: fn => { dispose = fn } },
     GetService: name => environment[name],
@@ -130,7 +131,7 @@ function fixture() {
   } }
   const render = (width = 440, active = true) => panel.render(view, { width, active, sessionId: session.id })
   return { panel, command, reads, opened, render,
-    frame: () => frame, advance(ms) { time += ms; const tick = frame; frame = undefined; tick?.() },
+    leave: () => leave, frame: () => frame, advance(ms) { time += ms; const tick = frame; frame = undefined; tick?.() },
     timer: () => timer, dispose, version: () => version, hide: () => { visible = false },
     daily: fn => { dayResult = fn }, bounded: value => { bounded = value }, reduce: () => { reduced = true },
     route: value => { session = value },
@@ -300,16 +301,16 @@ test("the chart, icon and disclosure use stable keys and respect reduced motion"
   expect(await Bun.file(import.meta.dir + "/gui/icons/" + panel.icon + ".svg").text()).toContain("currentColor")
   const tree = render()
   expect(texts(find(tree, "axis"))).toEqual(["20", "15", "10", "5", "0"])
-  expect(find(tree, "plot-responses-7-all").enter).toContain("fade")
+  expect(find(tree, "plot").enter).toBe("none")
   find(tree, "daily").onPointerMove({ nx: 0.25 })
-  expect(find(render(), "plot-responses-7-all")).toBeDefined()
+  expect(find(render(), "plot")).toBeDefined()
   find(render(), "Expand alpha / shared").onPress()
   expect(find(render(), "details").enter).toContain("fade")
   expect(find(render(), "arrow").rotate).toBe(90)
   reduce()
   expect(find(render(), "details").enter).toBe("none")
-  expect(find(render(), "plot-responses-7-all").enter).toBe("none")
-  expect(find(render(), JSON.stringify(["alpha", "shared"])).layout).toBe(false)
+  expect(find(render(), "plot").enter).toBe("none")
+  expect(find(render(), JSON.stringify(["alpha", "shared"])).layout).toBeFalsy()
 })
 
 test("first load reserves the headline, tabs, map and plot without displaying fake readings", () => {
@@ -357,7 +358,7 @@ test("loading daily figures fades only the plot and refreshing it keeps the old 
   const today = statsModule().period(now, 7).starts[6]
   const complete = from => from === today ? dailyResult(20000, 0.012) : dailyResult(7330, 0.003)
   daily(complete)
-  const plot = "plot-tokens-7-all"
+  const plot = "plot"
   expect(find(render(), plot).opacity).toBeLessThan(partial)
   expect(find(render(), "headline").opacity).toBe(partial)
   advance(110)
@@ -382,7 +383,7 @@ test("uncached plots fade on the frame clock, stop on close and skip motion when
     set({ status: "loading" })
     render()
     set({ status: "ready", json: data })
-    return find(render(), "plot-responses-7-all")
+    return find(render(), "plot")
   }
   const plot = load()
   expect(plot.enter).toBe("none")
@@ -619,6 +620,85 @@ test("all eight avatar hues adapt to the theme and keep icons legible", () => {
       expect(dark ? ratio : 1 / ratio).toBeGreaterThanOrEqual(6.4)
     }
   }
+})
+
+test("crossing a gutter moves the highlight directly and a genuine leave restores selection", () => {
+  const { render, leave, version } = fixture()
+  const a = () => find(render(), "Expand alpha / shared")
+  const b = () => find(render(), "Expand beta / shared")
+  const tile = () => find(render(), 'tile-["alpha","shared"]')
+  const peer = () => find(render(), 'tile-["beta","shared"]').children[0]
+  const paint = peer().gradient
+  tile().onHover({ entered: true })
+  const active = version()
+  tile().onHover({ entered: false })
+  expect(leave()).toBeDefined()
+  expect(version()).toBe(active)
+  expect(a().fill).toBe("surface-1")
+  expect(peer().gradient).toEqual(paint)
+  a().onHover({ entered: true })
+  expect(leave()).toBeUndefined()
+  expect(version()).toBe(active)
+  a().onHover({ entered: false })
+  b().onHover({ entered: true })
+  expect(leave()).toBeUndefined()
+  expect(version()).toBe(active + 1)
+  expect(b().fill).toBe("surface-1")
+  b().onHover({ entered: false })
+  leave()()
+  expect(b().fill).toBeUndefined()
+  tile().onPress()
+  b().onHover({ entered: true })
+  b().onHover({ entered: false })
+  leave()()
+  expect(tile().children[0].borderWidth).toBe(1)
+  expect(find(render(), "Collapse alpha / shared")).toBeDefined()
+})
+
+test("presses, filters and panel teardown cancel deferred hover changes", () => {
+  for (const action of ["select", "range", "scope", "measure", "hide", "close", "dispose"]) {
+    const { render, panel, dispose, leave, daily } = fixture()
+    daily(() => ({ status: "loading" }))
+    const row = find(render(), "Expand alpha / shared")
+    row.onHover({ entered: true })
+    row.onHover({ entered: false })
+    expect(leave()).toBeDefined()
+    if (action === "select") find(render(), "Expand beta / shared").onPress()
+    if (action === "range") find(render(), "range").onChange({ value: "30" })
+    if (action === "scope") find(render(), "scope").onChange({ value: "project" })
+    if (action === "measure") find(render(), "measure").onChange({ value: "tokens" })
+    if (action === "hide") render(440, false)
+    if (action === "close") panel.onClose()
+    if (action === "dispose") dispose()
+    expect(leave()).toBeUndefined()
+    if (action === "select") expect(find(render(), "Collapse beta / shared").fill).toBe("surface-1")
+  }
+})
+
+test("revisiting a filter reuses its resource version and cached plots stay opaque", () => {
+  const { render, reads, daily, frame, advance } = fixture()
+  const first = render()
+  const original = reads.at(-1)
+  for (const [control, value] of [["range", "30"], ["scope", "project"], ["range", "7"], ["scope", "all"]]) {
+    find(render(), control).onChange({ value })
+    const plot = find(render(), "plot")
+    expect(plot.enter).toBe("none")
+    expect(plot.opacity).toBe(1)
+  }
+  expect(reads.at(-1)).toEqual(original)
+  const today = statsModule().period(now, 7).starts[6]
+  daily(from => from === today ? dailyResult(20000, 0.012) : dailyResult(7330, 0.003))
+  for (const value of ["tokens", "cost", "responses"]) {
+    find(render(), "measure").onChange({ value })
+    const plot = find(render(), "plot")
+    expect(plot.key).toBe(find(first, "plot").key)
+    expect(plot.enter).toBe("none")
+    expect(plot.opacity).toBe(1)
+    expect(frame()).toBeUndefined()
+  }
+  advance(60000)
+  render()
+  expect(reads.at(-1).version).not.toBe(original.version)
 })
 
 test("models with a shared hue still highlight and expand independently", () => {

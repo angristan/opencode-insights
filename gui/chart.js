@@ -25,7 +25,7 @@ function axis(peak, dollars) {
   return [4, 3, 2, 1, 0].map(n => n * step)
 }
 
-module.exports = function chart(data, daily, width, state, changed, format, motion, tones, map) {
+module.exports = function chart(data, daily, width, state, changed, format, tones, map) {
   const mode = state.mode
   const money = mode === "cost"
   const days = data?.daily
@@ -41,7 +41,7 @@ module.exports = function chart(data, daily, width, state, changed, format, moti
     onChange({ value }) {
       if (!choices.some(item => item.id === value) || mode === value) return
       state.mode = value
-      state.hover = state.model = null
+      state.resetModels()
       state.day = null
       changed.Fire()
     },
@@ -130,9 +130,9 @@ module.exports = function chart(data, daily, width, state, changed, format, moti
   })
   return panel([
     ui.row({
-      key: "plot-" + mode + "-" + days.length + "-" + state.scope,
+      key: "plot",
       w: "full", gap: 8, opacity: state.plotOpacity,
-      enter: motion && state.plotOpacity === 1 ? "fade spring:0.16:0" : "none", exit: "none",
+      enter: "none", exit: "none",
     }, [axisColumn, plot]),
     dates(axisWidth, peak),
   ])

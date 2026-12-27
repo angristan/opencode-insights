@@ -19,10 +19,39 @@ module.exports = plugin.defineWindow(ctx => {
   const changed = ctx.CreateSignal()
   const history = new Map()
   let snapshot, revision = 0
-  const state = { mode: "responses", days: "7", scope: "all", model: null, day: null, version: 0 }
+  const state = { mode: "responses", days: "7", scope: "all", model: null, day: null, version: 0,
+    hoverModel, clearHover, resetModels }
   const number = n => i18n.Number(n)
   const fades = new Map()
   let timer, frame, lastView, lastStage
+
+  // Match Context's grace period across the small gaps between hit targets.
+  // Switching directly to another model never paints an intermediate idle frame.
+  let leaveTimer
+  function clearHover() {
+    if (leaveTimer != null) clearTimeout(leaveTimer)
+    leaveTimer = undefined
+    state.hover = null
+  }
+  function hoverModel(key, entered) {
+    if (entered) {
+      const previous = state.hover || state.model
+      clearHover()
+      state.hover = key
+      if (previous !== key) changed.Fire()
+    } else if (state.hover === key && leaveTimer == null) {
+      leaveTimer = setTimeout(() => {
+        leaveTimer = undefined
+        state.hover = null
+        if (state.model !== key) changed.Fire()
+      }, 115)
+    }
+  }
+
+  function resetModels() {
+    clearHover()
+    state.model = null
+  }
 
   function stopFade() {
     if (frame != null) clearTimeout(frame)
@@ -32,7 +61,7 @@ module.exports = plugin.defineWindow(ctx => {
   }
 
   function stopTimers() {
-    state.hover = null
+    clearHover()
     clearTimeout(timer)
     timer = undefined
     stopFade()
@@ -131,8 +160,8 @@ module.exports = plugin.defineWindow(ctx => {
       onChange({ value }) {
         if (!ranges.includes(value) || value === state.days) return
         state.days = value
-        state.hover = state.model = null
-        refresh()
+        resetModels()
+        changed.Fire()
       },
     })
     const projects = project ? ui.segmented({
@@ -141,8 +170,8 @@ module.exports = plugin.defineWindow(ctx => {
       onChange({ value }) {
         if ((value !== "all" && value !== "project") || value === scope) return
         state.scope = value
-        state.model = null
-        refresh()
+        resetModels()
+        changed.Fire()
       },
     }) : ui.text("All projects", muted)
     const reload = ui.row({
@@ -172,7 +201,7 @@ module.exports = plugin.defineWindow(ctx => {
     render(view, props) {
       const session = sessions.Routed()
       if (!session || session.id !== props.sessionId || props.active === false) {
-        state.hover = null
+        clearHover()
         stopFade()
         return null
       }
@@ -182,6 +211,8 @@ module.exports = plugin.defineWindow(ctx => {
       const pad = props.width < 380 ? 14 : 20
       const width = Math.max(130, (props.width || 440) - 2 * pad)
       const now = Date.now()
+      // Each filter already has its own URL and version. Only a refresh or
+      // minute change should invalidate a filter we have just visited.
       const version = [session.serverId, session.id, project, scope, state.days, state.version, Math.floor(now / 60000)].join(":")
       if (state.query !== version) {
         state.query = version
@@ -196,7 +227,7 @@ module.exports = plugin.defineWindow(ctx => {
       if (state.source !== source) {
         state.source = source
         state.allModels = false
-        state.hover = state.model = null
+        resetModels()
         history.clear()
       }
       // Never show another project's figures. Refreshing the same period
@@ -248,7 +279,7 @@ module.exports = plugin.defineWindow(ctx => {
         } else {
           const parts = dashboard(data, width, state, changed, format, motion, tones)
           rows.push(headline(data, width))
-          rows.push(chart(data, daily, width, state, changed, format, motion, tones, parts.map))
+          rows.push(chart(data, daily, width, state, changed, format, tones, parts.map))
           rows.push(ui.col({ key: "breakdown", w: "full", gap: 12, opacity: state.summaryOpacity },
             [parts.activity, ...parts.models, parts.tokens]))
         }

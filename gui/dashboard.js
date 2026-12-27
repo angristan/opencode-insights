@@ -111,13 +111,9 @@ function dashboard(data, width, state, changed, format, motion, tones) {
   function actions(m) {
     return {
       role: "button", focusable: true, hoverTransition: motion ? 0.12 : 0,
-      onHover({ entered }) {
-        const next = entered ? m.key : state.hover === m.key ? null : state.hover
-        if (state.hover === next) return
-        state.hover = next
-        changed.Fire()
-      },
+      onHover: ({ entered }) => state.hoverModel(m.key, entered),
       onPress() {
+        if (state.hover !== m.key) state.clearHover()
         state.model = state.model === m.key ? null : m.key
         if (m.key === other) state.allModels = true
         changed.Fire()
@@ -129,17 +125,16 @@ function dashboard(data, width, state, changed, format, motion, tones) {
     const focused = matches(m.key)
     const label = m.key === other ? tail.length + " other models" : m.provider + " / " + m.id
     const help = label + " · " + format[mode](m.value) + " · " + percent(m.share)
-    const dim = focus && !focused
     const roomy = w >= 80 && h >= 50
     const info = w >= 32 && h >= 40
     const inner = []
     if (w >= 18 && h >= 18) {
       inner.push(ui.row({ align: "center", justify: roomy ? "start" : "center", gap: 4, w: "full" }, [
-        ui.icon(m.icon, { size: 13, color: dim ? "icon-weak" : m.tone.icon }),
-        roomy ? ui.text(m.id, { ...micro, ...flexible, color: dim ? "text-muted" : "text-chrome", weight: "medium" }) : null,
+        ui.icon(m.icon, { size: 13, color: m.tone.icon }),
+        roomy ? ui.text(m.id, { ...micro, ...flexible, color: "text-chrome", weight: "medium" }) : null,
       ]))
       if (info) inner.push(ui.row({ align: "center", justify: roomy ? "start" : "center", gap: 5, w: "full" }, [
-        ui.text(percent(m.share), { ...micro, size: roomy ? 14 : 11, lineHeight: 16, color: dim ? "text-muted" : "text-chrome", weight: "medium" }),
+        ui.text(percent(m.share), { ...micro, size: roomy ? 14 : 11, lineHeight: 16, color: "text-chrome", weight: "medium" }),
         w >= 108 ? ui.text(amount(m.value), { ...micro, ...flexible }) : null,
       ]))
     }
@@ -147,7 +142,7 @@ function dashboard(data, width, state, changed, format, motion, tones) {
       ui.col({
         w: "full", h: "full", radius: 4, borderWidth: focused ? 1 : 0.5,
         px: roomy ? 8 : 0, py: roomy ? 6 : info ? 3 : 0, justify: info ? "between" : "center",
-        fill: dim ? m.tone.dim : m.tone.fill, gradient: dim ? undefined : [m.tone.top, m.tone.fill], angle: 180,
+        fill: m.tone.fill, gradient: [m.tone.top, m.tone.fill], angle: 180,
         border: focused ? m.tone.ink : m.tone.edge,
       }, inner),
     ])
@@ -195,13 +190,13 @@ function dashboard(data, width, state, changed, format, motion, tones) {
     const showProviderBelow = namesakes && width < 300
     const identity = [
       ui.icon(m.icon, { size: 14, color: m.tone.icon }),
-      ui.text(m.id, { ...body, ...flexible, weight: active ? "medium" : "regular" }),
+      ui.text(m.id, { ...body, ...flexible, weight: open ? "medium" : "regular" }),
     ]
     const arrow = ui.row({ key: "arrow", rotate: open ? 90 : 0 }, [
       ui.icon("chevron-right", { size: 11, color: "icon-weak" }),
     ])
     const reading = [
-      width >= 280 ? bar(m.share, focus && !active ? "icon-weak" : m.tone.ink, barW) : null,
+      width >= 280 ? bar(m.share, m.tone.ink, barW) : null,
       cell(value, mode === "responses" ? (wide ? 122 : 110) : 100,
         { ...body, size: wide ? 13 : 12, weight: "medium" }),
       cell(total ? percent(m.share) : "—", narrow ? 36 : 40, micro),
@@ -216,7 +211,7 @@ function dashboard(data, width, state, changed, format, motion, tones) {
       : ui.row({ ...props, h: 30, gap: wide ? 7 : 5, align: "center" }, [
         ...identity, wide ? ui.row({ w: Math.min(110, width * 0.16) }, [provider]) : null, ...reading, arrow,
       ])
-    return ui.col({ key: m.key, w: "full", layout: motion }, [
+    return ui.col({ key: m.key, w: "full" }, [
       row,
       open ? ui.col({ key: "details", w: "full", py: 4, fill: "surface-1",
         enter: motion ? "fade spring:0.16:0" : "none", exit: "none" }, [
@@ -256,7 +251,7 @@ function dashboard(data, width, state, changed, format, motion, tones) {
       rows.push(ui.row({ w: "full", px: 10, h: 28, role: "button", label, focusable: true, align: "center",
         hover: "surface-hover", onPress() {
           state.allModels = !state.allModels
-          if (!state.allModels) state.model = state.hover = null
+          if (!state.allModels) state.resetModels()
           changed.Fire()
         } }, [ui.text(label, sub)]))
     }
