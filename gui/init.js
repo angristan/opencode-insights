@@ -1,29 +1,16 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
+const { dashboard, palette } = require("./dashboard.js")
 const chart = require("./chart.js")
 const { period, summarize, tokenTotal, dailyUsage } = require("./stats.js")
 
-const body = { size: 13, lineHeight: 18, tracking: -0.04, color: "text-chrome" }
 const muted = { size: 12, lineHeight: 16, color: "text-muted" }
 const button = { role: "button", focusable: true, radius: 5, hover: "surface-hover", press: "surface-press" }
 const ranges = ["7", "30", "90"]
 
-function metric(label, value, help) {
-  return ui.row({ w: "full", align: "center", gap: 8, help }, [
-    ui.text(label, { ...muted, grow: 1, shrink: true, minW: 0, wrap: true }),
-    ui.text(value, { ...body, tabular: true, noWrap: true }),
-  ])
-}
-
-function section(title, rows) {
-  return ui.col({ w: "full", gap: 9 }, [
-    ui.text(title, { ...body, weight: "medium" }),
-    ...rows,
-  ])
-}
-
 module.exports = plugin.defineWindow(ctx => {
   const app = ctx.GetService("App")
+  const theme = ctx.GetService("Theme")
   const server = ctx.GetService("Server")
   const sessions = ctx.GetService("Sessions")
   const layout = ctx.GetService("Layout")
@@ -42,6 +29,7 @@ module.exports = plugin.defineWindow(ctx => {
   }
 
   function stopTimers() {
+    state.hover = null
     clearTimeout(timer)
     timer = undefined
     stopFade()
@@ -95,6 +83,7 @@ module.exports = plugin.defineWindow(ctx => {
   }
 
   const format = {
+    number,
     compact: n => compact(n, 2),
     responses: n => number(n) + (n === 1 ? " response" : " responses"),
     tokens: n => compact(n) + (n === 1 ? " token" : " tokens"),
@@ -102,49 +91,23 @@ module.exports = plugin.defineWindow(ctx => {
     tickCost: n => "$" + i18n.Number(n, { maxFraction: 7 }),
   }
 
-  function breakdown({ tokens, cost }) {
-    function amount(label, n) {
-      return metric(label, format.tokens(n), number(n) + (n === 1 ? " token" : " tokens"))
+  function headline(data, width) {
+    const values = {
+      responses: format.responses(data.steps),
+      tokens: format.tokens(tokenTotal(data.tokens)),
+      cost: format.cost(data.cost),
     }
-    return [
-      amount("Input", tokens.input),
-      amount("Output", tokens.output),
-      amount("Reasoning", tokens.reasoning),
-      amount("Cache reads", tokens.cache.read),
-      amount("Cache writes", tokens.cache.write),
-      metric("Reported cost", format.cost(cost), "OpenCode may estimate cost from catalog prices. Subscription usage can appear as $0."),
-    ]
-  }
-
-  function modelRow(model, total, motion) {
-    const open = state.model === model.key
-    const share = total ? Math.min(1, model.steps / total) : 0
-    const title = model.provider + " / " + model.id
-    return ui.col({ key: model.key, w: "full", gap: 7, layout: motion }, [
-      ui.col({
-        ...button, label: (open ? "Collapse " : "Expand ") + title, help: title,
-        w: "full", gap: 6, py: 6, px: 6, mx: -6,
-        onPress() { state.model = open ? null : model.key; changed.Fire() },
-      }, [
-        ui.row({ align: "center", gap: 6, w: "full" }, [
-          ui.col({ grow: 1, shrink: true, minW: 0 }, [
-            ui.text(model.id, { ...body, truncate: true }),
-            ui.text(model.provider, { ...muted, truncate: true }),
-          ]),
-          ui.text(format.responses(model.steps), { ...body, tabular: true }),
-          ui.row({ key: "arrow", rotate: open ? 90 : 0 }, [
-            ui.icon("chevron-right", { size: 12, color: "icon-weak" }),
-          ]),
-        ]),
-        ui.row({ w: "full", h: 4, radius: 2, fill: "surface-3", clip: true }, [
-          share > 0 ? ui.box({ grow: share, minW: 1, h: 4, fill: "surface-inverse", radius: 2 }) : null,
-          share < 1 ? ui.box({ grow: 1 - share }) : null,
-        ]),
-      ]),
-      open ? ui.col({
-        key: "details", gap: 7, w: "full", enter: motion ? "fade spring:0.16:0" : "none", exit: "none",
-      }, breakdown(model)) : null,
+    const others = Object.keys(values).filter(id => id !== state.mode)
+    const primary = ui.row({ align: "center", gap: 7 }, [
+      ui.icon("usage-bars", { size: 16, color: "icon-base" }),
+      ui.text(values[state.mode], { size: 16, lineHeight: 20, color: "text-chrome", weight: "medium", tabular: true }),
     ])
+    const second = ui.row({ align: "center", wrap: true, gap: 6 }, [
+      ui.text(values[others[0]], muted), ui.text("·", muted), ui.text(values[others[1]], muted),
+    ])
+    return width >= 440
+      ? ui.row({ w: "full", align: "center", gap: 7 }, [primary, ui.text("·", muted), second])
+      : ui.col({ w: "full", gap: 3 }, [primary, second])
   }
 
   function filters(scope, project, width) {
@@ -153,6 +116,7 @@ module.exports = plugin.defineWindow(ctx => {
       onChange({ value }) {
         if (!ranges.includes(value) || value === state.days) return
         state.days = value
+        state.hover = state.model = null
         refresh()
       },
     })
@@ -193,6 +157,7 @@ module.exports = plugin.defineWindow(ctx => {
     render(view, props) {
       const session = sessions.Routed()
       if (!session || session.id !== props.sessionId || props.active === false) {
+        state.hover = null
         stopFade()
         return null
       }
@@ -215,7 +180,8 @@ module.exports = plugin.defineWindow(ctx => {
       const source = JSON.stringify([session.serverId, base])
       if (state.source !== source) {
         state.source = source
-        state.model = null
+        state.allModels = false
+        state.hover = state.model = null
         history.clear()
       }
       // Never show another project's figures. Refreshing the same period
@@ -252,33 +218,28 @@ module.exports = plugin.defineWindow(ctx => {
       const loading = !ready && (result.status === "loading" || waiting)
       transition(query + ":" + state.mode, loading, ready, motion)
       const key = [version, result.generation, result.status, snapshot?.daily?.status, motion,
-        state.opacity, width, changed.Version(), i18n.Locale().id].join(":")
+        state.opacity, theme.Current().id, theme.IsDark(), width, changed.Version(), i18n.Locale().id].join(":")
       return view.Memo("usage", key, () => {
+        const tones = palette(theme)
         const rows = [filters(scope, project, width)]
         if (!data && result.status === "loading") {
-          rows.push(chart(null, daily, width, state, changed, format, motion))
+          rows.push(chart(null, daily, width, state, changed, format, motion, tones))
         } else if (!data) {
           rows.push(ui.text("Usage unavailable. Try refreshing.", { ...muted, wrap: true }))
         } else if (empty) {
           rows.push(ui.text("No activity in this period.", muted))
         } else {
-          rows.push(chart(data, daily, width, state, changed, format, motion))
-          rows.push(ui.col({ key: "activity", w: "full", gap: 8 }, [
-            metric("Prompts", number(data.prompts), "Messages you sent in top-level sessions."),
-            metric("Sessions", number(data.sessions), "Top-level conversations with activity."),
-            metric("Subagents", number(data.subagents), "Child conversations with activity."),
-          ]))
-          rows.push(section("Tokens and cost", [
-            ...breakdown(data),
-            ui.text("K = thousand · M = million · B = billion · T = trillion", { ...muted, wrap: true }),
-          ]))
-          if (data.models.length) rows.push(section("Responses by model", [
-            ...data.models.map(model => modelRow(model, data.steps, motion)),
-            ui.text("Totals include compaction. Model rows exclude it.", { ...muted, wrap: true }),
-          ]))
+          const parts = dashboard(data, width, state, changed, format, motion, tones)
+          rows.push(headline(data, width))
+          rows.push(chart(data, daily, width, state, changed, format, motion, tones, parts.map))
+          rows.push(parts.activity, ...parts.models, parts.tokens)
+          rows.push(ui.text("K = thousand · M = million · B = billion · T = trillion", { ...muted, size: 11, wrap: true }))
+          if (data.models.length) rows.push(ui.text("Model shares exclude compaction. Reported costs may be estimates.", {
+            ...muted, size: 11, wrap: true,
+          }))
         }
         rows.push(ui.text("On this server · " + zone, { ...muted, wrap: true }))
-        return ui.col({ key: "usage-scroll", w: "full", h: "full", scrollY: true, px: pad, py: 14, gap: 20 }, rows)
+        return ui.col({ key: "usage-scroll", w: "full", h: "full", scrollY: true, px: pad, py: 14, gap: 12 }, rows)
       })
     },
   })

@@ -24,7 +24,7 @@ function axis(peak, dollars) {
   return [4, 3, 2, 1, 0].map(n => n * step)
 }
 
-module.exports = function chart(data, daily, width, state, changed, format, motion) {
+module.exports = function chart(data, daily, width, state, changed, format, motion, tones, map) {
   const mode = state.mode
   const money = mode === "cost"
   const days = data?.daily
@@ -40,40 +40,57 @@ module.exports = function chart(data, daily, width, state, changed, format, moti
     onChange({ value }) {
       if (!choices.some(item => item.id === value) || mode === value) return
       state.mode = value
+      state.hover = state.model = null
       state.day = null
       changed.Fire()
     },
   })
   const title = selected ? selected.date : state.days + " days"
-  const heading = ui.row({ key: "readout", w: "full", align: "center", justify: "between", gap: 4, help: explanations[mode] }, [
+  const heading = ui.row({ key: "readout", align: "center", justify: "between", gap: 6, help: explanations[mode] }, [
     ui.text(title, muted),
-    ui.text(readout, { size: width < 210 ? 12 : 13, weight: "medium", lineHeight: 18, color: "text-chrome", tabular: true, noWrap: true }),
+    ui.text(readout, { size: 12, weight: "medium", lineHeight: 16, color: "text-chrome", tabular: true, noWrap: true }),
   ])
-  const height = 114
+  const height = 86
+  const head = ui.row({ w: "full", align: "center", justify: width >= 300 ? "between" : "center" }, [
+    width >= 300 ? ui.text(map ? "Model mix" : "Activity", { ...muted, size: 12 }) : null,
+    picker,
+  ])
+  const dailyHeader = ui.row({ w: "full", align: "center", justify: "between", h: 20 }, [
+    width >= 305 ? ui.text("Daily " + (money ? "cost" : mode), { ...muted, size: 12 }) : null, heading,
+  ])
+  function panel(children) {
+    return ui.col({ key: "chart", gap: 5, w: "full" }, [
+      head, map, map ? ui.box({ h: 4 }) : null, dailyHeader,
+      ui.col({ w: "full", gap: 3, px: 9, pt: 6, pb: 5, radius: 6, fill: "surface-1", border: "border-weak", borderWidth: 0.5 }, children),
+    ])
+  }
   if (!values) {
     const message = !data ? "Loading usage…"
       : daily.status === "error" ? "Daily totals unavailable. Try refreshing." : "Loading daily totals…"
-    return ui.col({ key: "chart", gap: 8, w: "full" }, [picker, heading,
-      ui.col({ key: "pending", h: height + 22, w: "full", align: "center", justify: "center" }, [
+    return panel([
+      ui.col({ key: "pending", h: height + 17, w: "full", align: "center", justify: "center" }, [
         ui.text(message, { ...muted, noWrap: false, wrap: true }),
       ]),
     ])
   }
-  const ticks = axis(Math.max(...values), money)
+  const peak = Math.max(...values)
+  const ticks = axis(peak, money)
   const axisLabels = ticks.map(n => money ? format.tickCost(n) : format.compact(n))
   const axisWidth = Math.max(...axisLabels.map(text => text.length)) * 7 + 4
-  const w = Math.max(1, width - axisWidth - 8)
+  const w = Math.max(1, width - axisWidth - 26)
   const step = w / days.length
-  const bar = Math.min(32, step * 0.72)
+  const bar = Math.min(42, step * (days.length > 7 ? 0.82 : 0.72))
+  const ink = tones[money ? 2 : mode === "tokens" ? 1 : 0].ink
   const shapes = ticks.map((_, i) => ({
-    kind: "line", from: [0, 7 + i * 25], to: [w, 7 + i * 25], color: "border-weak", width: 1,
+    kind: "line", from: [0, 7 + i * 18], to: [w, 7 + i * 18], color: "border-weak",
+    dash: i < 4 ? [1, 4] : undefined, width: 1,
   }))
   values.forEach((v, i) => {
-    const h = v > 0 ? Math.max(1, 100 * v / ticks[0]) : 0
+    const h = v > 0 ? Math.max(1, 72 * v / ticks[0]) : 0
     shapes.push({
-      kind: "rect", rect: [step * (i + 0.5) - bar / 2, 107 - h, bar, h],
-      radius: Math.min(bar / 2, h / 2, 3),
-      fill: !v ? "border-weak" : index == null || index === i ? "icon-base" : "icon-weak",
+      kind: "rect", rect: [step * (i + 0.5) - bar / 2, 79 - h, bar, h],
+      radius: Math.min(bar / 2, h / 2, 2),
+      fill: !v ? "border-weak" : index == null ? ink : index === i ? "text-chrome" : ink + "88",
     })
   })
   function inspect({ nx, inside }) {
@@ -91,8 +108,7 @@ module.exports = function chart(data, daily, width, state, changed, format, moti
     onPointerMove: inspect, onPointerDown: inspect,
     onHover: event => { if (!event.entered) inspect({}) },
   })
-  return ui.col({ key: "chart", gap: 8, w: "full" }, [
-    picker, heading,
+  return panel([
     ui.row({
       key: "plot-" + mode + "-" + days.length + "-" + state.scope,
       w: "full", gap: 8, opacity: state.opacity,
@@ -100,6 +116,7 @@ module.exports = function chart(data, daily, width, state, changed, format, moti
     }, [axisColumn, plot]),
     ui.row({ w: "full", pl: axisWidth + 8, justify: "between" }, [
       ui.text(days[0].date, muted),
+      width >= 315 ? ui.text("Peak " + (money ? format.tickCost(peak) : format.compact(peak)), muted) : null,
       ui.text("Today", muted),
     ]),
   ])

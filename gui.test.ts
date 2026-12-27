@@ -4,6 +4,7 @@ import { runInNewContext } from "node:vm"
 const src = await Bun.file(import.meta.dir + "/gui/init.js").text()
 const statsSrc = await Bun.file(import.meta.dir + "/gui/stats.js").text()
 const chartSrc = await Bun.file(import.meta.dir + "/gui/chart.js").text()
+const dashboardSrc = await Bun.file(import.meta.dir + "/gui/dashboard.js").text()
 const now = Date.parse("2026-03-30T12:23:00Z")
 
 function statsModule(intl = Intl) {
@@ -46,12 +47,14 @@ function fixture() {
     row: (props, children) => stack("row", props, children),
     col: (props, children) => stack("col", props, children),
     icon: (icon, props) => ({ kind: "icon", icon, ...props }),
-    box: props => ({ kind: "box", ...props }),
+    box: (props, children = []) => stack("box", props, children),
     canvas: props => ({ kind: "canvas", ...props }),
     tabs: props => ({ kind: "tabs", ...props }),
     segmented: props => ({ kind: "segmented", ...props }),
   }
   const environment = {
+    Theme: { Current: () => ({ id: "dark" }), IsDark: () => true,
+      Resolve: name => ({ "bg-base": "#151515", "text-chrome": "#fafafa", "status-success": "#6bd98b", "status-info": "#769fe5" })[name] || "#e0ab72" },
     App: { ReducedMotion: () => reduced },
     Server: {
       EncodeUri: encodeURIComponent,
@@ -76,6 +79,9 @@ function fixture() {
     },
   }
   const modules = { "@opencode/ui": ui, "@opencode/plugin": { defineWindow: fn => fn }, "./stats.js": statsModule() }
+  const dashboard = { exports: null as any }
+  runInNewContext(dashboardSrc, { module: dashboard, require: name => modules[name] })
+  modules["./dashboard.js"] = dashboard.exports
   const chart = { exports: null as any }
   runInNewContext(chartSrc, { module: chart, require: name => modules[name] })
   modules["./chart.js"] = chart.exports
@@ -180,7 +186,7 @@ test("project and range controls follow the routed session without leaking previ
   for (const days of ["30", "90", "7"]) {
     find(render(224), "range").onChange({ value: days })
     const chart = find(render(224), "daily")
-    expect(chart.viewBox).toEqual([170, 114])
+    expect(chart.viewBox).toEqual([152, 86])
     expect(chart.shapes.filter(s => s.kind === "rect")).toHaveLength(Number(days))
     expect(reads.at(-1).path).toContain("from=" + statsModule().period(now, Number(days)).from)
   }
@@ -216,8 +222,8 @@ test("chart includes inactive days and allows inspection without changing the re
 test("model rows merge variants, separate providers and show the selected breakdown", () => {
   const { render } = fixture()
   const model = find(render(), "Expand alpha / shared")
-  expect(texts(model)).toEqual(["shared", "alpha", "9 responses"])
-  expect(texts(find(render(), "Expand beta / shared"))).toEqual(["shared", "beta", "6 responses"])
+  expect(texts(model)).toEqual(["shared", "alpha", "9 responses", "60%"])
+  expect(texts(find(render(), "Expand beta / shared"))).toEqual(["shared", "beta", "6 responses", "40%"])
   expect(texts(render())).not.toContain("2.2K tokens")
   model.onPress()
   expect(texts(render())).toContain("2.2K tokens")
@@ -327,7 +333,7 @@ test("daily tokens and USD share reads, keep quiet days and separate project cac
   const tree = render()
   expect(texts(find(tree, "readout"))).toEqual(["7 days", "27.3K tokens"])
   expect(dayReads()).toHaveLength(2)
-  expect(find(tree, "daily").shapes.slice(-7).map(s => s.rect[3])).toEqual([36.65, 0, 0, 0, 0, 0, 100])
+  expect(find(tree, "daily").shapes.slice(-7).map(s => s.rect[3])).toEqual([26.388, 0, 0, 0, 0, 0, 72])
   find(tree, "measure").onChange({ value: "cost" })
   const cost = render()
   expect(texts(find(cost, "axis"))).toEqual(["$0.02", "$0.015", "$0.01", "$0.005", "$0"])
@@ -349,7 +355,7 @@ test("loading and failed daily reads leave the rest of the dashboard usable", ()
   find(render(), "measure").onChange({ value: "tokens" })
   daily(() => ({ status: "loading" }))
   expect(texts(render())).toContain("Loading daily totals…")
-  expect(texts(render())).toContain("Responses by model")
+  expect(texts(render())).toContain("Tokens by model")
   daily(() => ({ status: "error" }))
   expect(texts(render())).toContain("Daily totals unavailable. Try refreshing.")
   find(render(), "Refresh usage").onPress()
@@ -401,12 +407,12 @@ test("a refreshed total rechecks changed history once and uses the daily sum if 
   daily(from => from === starts[6] ? dailyResult(20000, 0.012)
     : from === starts[0] ? dailyResult(input, 0.003) : dailyResult(0, 0))
   find(render(), "measure").onChange({ value: "tokens" })
-  expect(find(render(), "daily").shapes[5].rect[3]).toBe(36.65)
+  expect(find(render(), "daily").shapes[5].rect[3]).toBeCloseTo(26.388)
   input = 8330
   advance(60000)
   timer()()
   set({ status: "ready", json: { ...data, tokens: { ...data.tokens, input: 4400 } } })
-  expect(find(render(), "daily").shapes[5].rect[3]).toBe(41.65)
+  expect(find(render(), "daily").shapes[5].rect[3]).toBeCloseTo(29.988)
   const past = () => reads.filter(r => r.path.includes("&from=" + starts[0] + "&to=" + starts[1]))
   expect(past()).toHaveLength(2)
   expect(past()[0].version).not.toEqual(past()[1].version)
@@ -481,4 +487,100 @@ test("90 daily reads settle in pairs across DST and reuse completed weeks", () =
   completed.clear()
   expect(load(7, "second").status).toBe("loading")
   expect([...pending]).toEqual([new Date(2026, 2, 30).getTime()])
+})
+
+test("metric changes rerank the treemap and ledger, with shared hover and selection", () => {
+  const { render, set, daily } = fixture()
+  const a = { ...model("openai", "atlas", 12), tokens: dailyResult(200, 0).json.data.tokens, cost: 0 }
+  const b = { ...model("mistral", "boreal", 3), tokens: dailyResult(800, 0).json.data.tokens, cost: 2 }
+  set({ status: "ready", json: { ...data, models: [a, b], cost: 2 } })
+  daily(from => from === new Date(2026, 2, 30).getTime() ? dailyResult(27330, 2) : dailyResult(0, 0))
+  const rows = tree => nodes(tree).filter(n => /^(Expand|Collapse) /.test(n.label))
+  const tiles = tree => nodes(find(tree, "map")).filter(n => n.key?.startsWith("tile-"))
+  const first = render(700)
+  expect(rows(first)[0].label).toBe("Expand openai / atlas")
+  expect(tiles(first)[0].help).toContain("12 responses · 80%")
+  const color = nodes(tiles(first)[0]).find(n => n.icon === "usage-openai").color
+  tiles(first)[0].onHover({ entered: true })
+  expect(rows(render(700))[0].fill).toBe("surface-1")
+  tiles(first)[0].onHover({ entered: false })
+  rows(render(700))[1].onHover({ entered: true })
+  expect(tiles(render(700))[1].children[0].borderWidth).toBe(1)
+  tiles(render(700))[1].onPress()
+  expect(rows(render(700))[1].label).toBe("Collapse mistral / boreal")
+  find(render(700), "measure").onChange({ value: "tokens" })
+  const byTokens = render(700)
+  expect(rows(byTokens)[0].label).toBe("Expand mistral / boreal")
+  expect(tiles(byTokens)[0].help).toContain("800 tokens · 80%")
+  expect(nodes(tiles(byTokens)[1]).find(n => n.icon === "usage-openai").color).toBe(color)
+  expect(find(byTokens, "details")).toBeUndefined()
+  find(byTokens, "measure").onChange({ value: "cost" })
+  const byCost = render(700)
+  expect(tiles(byCost)).toHaveLength(1)
+  expect(tiles(byCost)[0].help).toContain("$2.00 USD · 100%")
+  expect(rows(byCost)).toHaveLength(2)
+  expect(texts(rows(byCost)[1])).toContain("$0.00 USD")
+})
+
+test("small models roll up without losing access, and zero-cost activity stays readable", () => {
+  const { render, set, daily } = fixture()
+  const models = Array.from({ length: 14 }, (_, i) => ({ ...model("local", "long-model-id-" + i, i ? 1 : 87), cost: 0 }))
+  set({ status: "ready", json: { ...data, steps: 100, models, cost: 0 } })
+  for (const width of [224, 320, 440, 700]) {
+    const tree = render(width)
+    expect(find(tree, "tile-other").help).toContain("13 other models · 13 responses · 13%")
+    expect(find(tree, "Expand local / long-model-id-13")).toBeUndefined()
+    expect(find(tree, "Show all 14 models")).toBeDefined()
+  }
+  find(render(), "tile-other").onPress()
+  expect(find(render(), "Expand local / long-model-id-13")).toBeDefined()
+  find(render(), "Show fewer models").onPress()
+  expect(find(render(), "Expand local / long-model-id-13")).toBeUndefined()
+  daily(from => dailyResult(from === new Date(2026, 2, 30).getTime() ? 27330 : 0, 0))
+  find(render(), "measure").onChange({ value: "cost" })
+  expect(find(render(), "map")).toBeUndefined()
+  expect(texts(render())).toContain("Cost by model")
+  expect(texts(render()).join(" ")).not.toMatch(/NaN|Infinity/)
+})
+
+test("treemap fills the tray at each width and keeps tiny shares accessible from the list", () => {
+  const { render, set, reduce } = fixture()
+  reduce()
+  for (const steps of [[41, 32, 12, 9, 4, 2], [999999, 1], [1], [70, 30]]) {
+    const models = steps.map((n, i) => model("openai", "atlas-" + i, n))
+    set({ status: "ready", json: { ...data, models } })
+    for (const width of [224, 392, 550, 720]) {
+      const tree = render(width)
+      const map = find(tree, "map").children[0]
+      const leaves = nodes(map).filter(n => n.key?.startsWith("tile-"))
+      expect(leaves.reduce((n, tile) => n + tile.w * tile.h, 0)).toBe(map.w * map.h)
+      for (const leaf of leaves) {
+        expect(Math.min(leaf.w, leaf.h)).toBeGreaterThan(2)
+        expect(leaf.hoverTransition).toBe(0)
+      }
+      if (steps.length === 2) {
+        expect(Math.abs(leaves[0].w / map.w - steps[0] / (steps[0] + steps[1]))).toBeLessThan(0.005)
+        expect(find(tree, "Expand openai / atlas-1")).toBeDefined()
+      }
+    }
+  }
+})
+
+test("compact rows keep namesakes distinct, and hover clears after leaving the panel", () => {
+  const { render, set, panel } = fixture()
+  expect(find(render(), "Expand alpha / shared").kind).toBe("col")
+  for (const id of ["alpha", "beta"]) {
+    const provider = nodes(find(render(224), "Expand " + id + " / shared")).find(n => n.text === id)
+    expect(provider.wrap).toBe(true)
+    expect(provider.w).toBe("full")
+  }
+  set({ status: "ready", json: { ...data, models: [model("openai", "atlas", 12), model("mistral", "boreal", 3)] } })
+  expect(find(render(320), "Expand openai / atlas").kind).toBe("col")
+  const row = () => find(render(), "Expand openai / atlas")
+  expect(row().kind).toBe("row")
+  row().onHover({ entered: true })
+  expect(row().fill).toBe("surface-1")
+  panel.onClose()
+  panel.onFocus()
+  expect(row().fill).toBeUndefined()
 })
