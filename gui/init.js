@@ -233,12 +233,7 @@ module.exports = plugin.defineWindow(ctx => {
           rows.push(headline(data, width))
           rows.push(chart(data, daily, width, state, changed, format, motion, tones, parts.map))
           rows.push(parts.activity, ...parts.models, parts.tokens)
-          rows.push(ui.text("K = thousand · M = million · B = billion · T = trillion", { ...muted, size: 11, wrap: true }))
-          if (data.models.length) rows.push(ui.text("Model shares exclude compaction. Reported costs may be estimates.", {
-            ...muted, size: 11, wrap: true,
-          }))
         }
-        rows.push(ui.text("On this server · " + zone, { ...muted, wrap: true }))
         return ui.col({ key: "usage-scroll", w: "full", h: "full", scrollY: true, px: pad, py: 14, gap: 12 }, rows)
       })
     },

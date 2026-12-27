@@ -151,6 +151,8 @@ test("only the active dashboard requests aggregate stats from the routed server"
   expect(texts(tree)).toContain("3.4K tokens")
   expect(texts(tree)).toContain("23K tokens")
   expect(texts(tree)).toContain("$0.02 USD")
+  expect(tree.children.at(-1).key).toBe("Tokens and cost")
+  expect(find(tree, "readout").help).toContain(url.searchParams.get("timezone"))
   expect(render()).toBe(tree)
   find(tree, "Refresh usage").onPress()
   render()

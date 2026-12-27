@@ -39,10 +39,10 @@ function percent(share) {
   return Math.round(share * 100) + "%"
 }
 
-function section(title, hint, children) {
+function section(title, hint, children, help) {
   return ui.col({ key: title, w: "full", gap: 5 }, [
     ui.row({ w: "full", align: "center", gap: 6, h: 20 }, [
-      ui.text(title, { ...sub, ...flexible }),
+      ui.text(title, { ...sub, ...flexible, help }),
       hint ? ui.text(hint, micro) : null,
     ]),
     ...children,
@@ -263,7 +263,7 @@ function dashboard(data, width, state, changed, format, motion, tones) {
         } }, [ui.text(label, sub)]))
     }
     const hint = width < 265 ? null : ranked.length + (ranked.length === 1 ? " model" : " models")
-    models.push(section(names[mode] + " by model", hint, [table(rows)]))
+    models.push(section(names[mode] + " by model", hint, [table(rows)], "Model shares exclude compaction."))
   }
   const activity = [
     ["Prompts", data.prompts, "speech-bubble"], ["Sessions", data.sessions, "new-session"],

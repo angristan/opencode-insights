@@ -46,7 +46,8 @@ module.exports = function chart(data, daily, width, state, changed, format, moti
     },
   })
   const title = selected ? selected.date : state.days + " days"
-  const heading = ui.row({ key: "readout", align: "center", justify: "between", gap: 6, help: explanations[mode] }, [
+  const heading = ui.row({ key: "readout", align: "center", justify: "between", gap: 6,
+    help: explanations[mode] + " Time zone: " + state.period.zone }, [
     ui.text(title, muted),
     ui.text(readout, { size: 12, weight: "medium", lineHeight: 16, color: "text-chrome", tabular: true, noWrap: true }),
   ])
