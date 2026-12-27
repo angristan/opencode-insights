@@ -6,30 +6,11 @@ const sub = { size: 12, lineHeight: 16, tracking: -0.02, color: "text-muted" }
 const micro = { size: 11, lineHeight: 14, color: "text-muted", tabular: true, noWrap: true }
 const card = { w: "full", border: "border-weak", borderWidth: 0.5, radius: 6 }
 const flexible = { grow: 1, shrink: true, minW: 0, truncate: true }
-const colors = ["status-success", "status-info", "avatar-orange", "avatar-purple", "avatar-cyan", "avatar-pink", "status-warning"]
 const names = { responses: "Responses", tokens: "Tokens", cost: "Cost" }
 const icons = {
   openai: "usage-openai", "openai-codex": "usage-openai", mistral: "usage-mistral",
   google: "usage-google", "google-ai-plan": "usage-google", anthropic: "usage-anthropic",
   opencode: "usage-opencode", "opencode-go": "usage-opencode",
-}
-
-function palette(theme) {
-  const dark = theme.IsDark()
-  const rgb = name => theme.Resolve(name).slice(0, 7)
-  const base = rgb("bg-base"), text = rgb("text-chrome")
-  function blend(a, b, weight) {
-    return "#" + [1, 3, 5].map(i => {
-      const x = parseInt(a.slice(i, i + 2), 16), y = parseInt(b.slice(i, i + 2), 16)
-      return Math.round(x + (y - x) * weight).toString(16).padStart(2, "0")
-    }).join("")
-  }
-  const tray = blend(base, text, dark ? 0.065 : 0.035)
-  return [...colors, "text-muted"].map(name => {
-    const ink = blend(rgb(name), text, dark ? 0.29 : 0.22)
-    const fill = blend(tray, ink, dark ? 0.16 : 0.10)
-    return { ink, fill, dim: blend(tray, fill, 0.3), top: blend(fill, text, dark ? 0.05 : 0.025), edge: blend(fill, ink, 0.25) }
-  })
 }
 
 function percent(share) {
@@ -75,9 +56,8 @@ function bar(share, color, width) {
 }
 
 function rank(models, mode, tones) {
-  // Color follows the model across metric changes, even when the order flips.
-  const ranked = models.map((model, i) => ({
-    ...model, tone: tones[i % colors.length],
+  const ranked = models.map(model => ({
+    ...model, tone: tones.model(model.key),
     icon: Object.prototype.hasOwnProperty.call(icons, model.provider) ? icons[model.provider] : "models",
     value: mode === "tokens" ? tokenTotal(model.tokens) : mode === "cost" ? model.cost : model.steps,
   })).sort((a, b) => b.value - a.value)
@@ -120,7 +100,7 @@ function dashboard(data, width, state, changed, format, motion, tones) {
   // Keep the original shares and every model in the ledger.
   const tailShare = tail.reduce((s, m) => s + m.share, 0)
   const tiles = tailShare < 0.008 ? head : head.concat(!group ? tail : [{
-    key: other, id: "Other", icon: "outline-dots", tone: tones[colors.length],
+    key: other, id: "Other", icon: "outline-dots", tone: tones.other,
     value: tail.reduce((s, m) => s + m.value, 0), share: tailShare,
   }])
   const inTail = key => group && tail.some(m => m.key === key)
@@ -155,7 +135,7 @@ function dashboard(data, width, state, changed, format, motion, tones) {
     const inner = []
     if (w >= 18 && h >= 18) {
       inner.push(ui.row({ align: "center", justify: roomy ? "start" : "center", gap: 4, w: "full" }, [
-        ui.icon(m.icon, { size: 13, color: dim ? "icon-weak" : m.tone.ink }),
+        ui.icon(m.icon, { size: 13, color: dim ? "icon-weak" : m.tone.icon }),
         roomy ? ui.text(m.id, { ...micro, ...flexible, color: dim ? "text-muted" : "text-chrome", weight: "medium" }) : null,
       ]))
       if (info) inner.push(ui.row({ align: "center", justify: roomy ? "start" : "center", gap: 5, w: "full" }, [
@@ -176,17 +156,17 @@ function dashboard(data, width, state, changed, format, motion, tones) {
   function tokenRows(source) {
     const t = source.tokens, count = tokenTotal(t)
     const parts = [
-      ["Input", t.input, "arrow-right", 1], ["Output", t.output, "arrow-up", 0],
-      ["Reasoning", t.reasoning, "brain", 6], ["Cache reads", t.cache.read, "archive", 3],
-      ["Cache writes", t.cache.write, "cloud-upload", 4],
+      ["Input", t.input, "arrow-right", tones.tokens], ["Output", t.output, "arrow-up", tones.responses],
+      ["Reasoning", t.reasoning, "brain", tones.reasoning], ["Cache reads", t.cache.read, "archive", tones.read],
+      ["Cache writes", t.cache.write, "cloud-upload", tones.write],
     ]
-    const rows = parts.map(([label, value, icon, index]) => {
+    const rows = parts.map(([label, value, icon, color]) => {
       const share = count > 0 ? value / count : 0
       return ui.row({ w: "full", h: 28, px: narrow ? 6 : 11, gap: narrow ? 4 : 8, align: "center",
         help: label + " · " + format.number(value) + " tokens · " + percent(share) }, [
-        width >= 246 ? ui.icon(icon, { size: 13, color: tones[index].ink }) : null,
+        width >= 246 ? ui.icon(icon, { size: 13, color }) : null,
         ui.text(label, { ...body, ...flexible, size: narrow ? 12 : 13 }),
-        !narrow ? bar(share, tones[index].ink, barW) : null,
+        !narrow ? bar(share, color, barW) : null,
         cell(format.tokens(value), narrow ? 92 : 108, { ...body, size: narrow ? 12 : 13, weight: "medium" }),
         width >= 262 ? cell(percent(share), 40, micro) : null,
       ])
@@ -214,7 +194,7 @@ function dashboard(data, width, state, changed, format, motion, tones) {
     }
     const showProviderBelow = namesakes && width < 300
     const identity = [
-      ui.icon(m.icon, { size: 14, color: m.tone.ink }),
+      ui.icon(m.icon, { size: 14, color: m.tone.icon }),
       ui.text(m.id, { ...body, ...flexible, weight: active ? "medium" : "regular" }),
     ]
     const arrow = ui.row({ key: "arrow", rotate: open ? 90 : 0 }, [
@@ -299,4 +279,4 @@ function dashboard(data, width, state, changed, format, motion, tones) {
   }
 }
 
-module.exports = { dashboard, palette, placeholder }
+module.exports = { dashboard, placeholder }

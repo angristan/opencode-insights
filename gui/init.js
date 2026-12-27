@@ -1,6 +1,7 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
-const { dashboard, palette, placeholder } = require("./dashboard.js")
+const palette = require("./palette.js")
+const { dashboard, placeholder } = require("./dashboard.js")
 const chart = require("./chart.js")
 const { period, summarize, tokenTotal, dailyUsage } = require("./stats.js")
 

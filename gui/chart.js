@@ -100,7 +100,7 @@ module.exports = function chart(data, daily, width, state, changed, format, moti
   const w = Math.max(1, width - axisWidth - 26)
   const step = w / days.length
   const bar = Math.min(42, step * (days.length > 7 ? 0.82 : 0.72))
-  const ink = tones[money ? 2 : mode === "tokens" ? 1 : 0].ink
+  const ink = tones[mode]
   const shapes = ticks.map((_, i) => ({
     kind: "line", from: [0, 7 + i * 18], to: [w, 7 + i * 18], color: "border-weak",
     dash: i < 4 ? [1, 4] : undefined, width: 1,

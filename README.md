@@ -3,7 +3,7 @@
 A standalone [OpenCode](https://opencode.ai/docs/build/plugins/gui/) panel for Web and Desktop. Run `/local-stats` in a session or choose **Local usage** from the panel menu.
 
 Choose **7d**, **30d** or **90d** for all projects on the connected server. **This project** filters to the current project when one is available.
-Switch between **Responses**, **Tokens** and **Cost** to compare models by the selected measure. The treemap and ranked list show each model’s share of usage attributed to models. Select a tile or row for details. **Other** groups smaller models and opens the full list. Hover over a daily bar or tap it for the date and value.
+Switch between **Responses**, **Tokens** and **Cost** to compare models by the selected measure. The treemap and ranked list show each model’s share of usage attributed to models. Each provider and model pair keeps the same theme color across projects, periods and measures. Several models can share a color. Select a tile or row for details. **Other** groups smaller models and opens the full list. Hover over a daily bar or tap it for the date and value.
 
 The panel reads [OpenCode session statistics](https://opencode.ai/docs/build/api/) and refreshes once a minute while visible. It requests aggregate data only. It has no provider credentials, background collection or separate database.
 
@@ -14,7 +14,7 @@ The panel reads [OpenCode session statistics](https://opencode.ai/docs/build/api
 
 OpenCode provides daily response counts directly. The first time you select Tokens or Cost, the panel requests daily aggregates for both measures. It reuses past days until you change projects or refresh manually.
 
-Provider icons come from [OpenCode](https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/ui/src/assets/icons/provider) under the [MIT license](LICENSE.icons).
+The color scheme adapts OpenCode’s [Sources](https://github.com/anomalyco/opencode/blob/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/sources/panel.js#L10-L29) and [Context](https://github.com/anomalyco/opencode/blob/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/context/palette.js) panels. Provider icons come from [OpenCode](https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/ui/src/assets/icons/provider) under the [MIT license](LICENSE.icons).
 
 ## Local installation
 

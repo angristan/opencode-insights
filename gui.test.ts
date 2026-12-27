@@ -4,6 +4,7 @@ import { runInNewContext } from "node:vm"
 const src = await Bun.file(import.meta.dir + "/gui/init.js").text()
 const statsSrc = await Bun.file(import.meta.dir + "/gui/stats.js").text()
 const chartSrc = await Bun.file(import.meta.dir + "/gui/chart.js").text()
+const paletteSrc = await Bun.file(import.meta.dir + "/gui/palette.js").text()
 const dashboardSrc = await Bun.file(import.meta.dir + "/gui/dashboard.js").text()
 const now = Date.parse("2026-03-30T12:23:00Z")
 
@@ -22,6 +23,28 @@ const data = {
   tokens: { ...tokens, input: 3400, output: 780, reasoning: 150, cache: { read: 23000, write: 0 } },
   activity: [{ date: "2026-03-24", steps: 5 }, { date: "2026-03-30", steps: 10 }],
   models: [model("alpha", "shared", 4), model("beta", "shared", 6), model("alpha", "shared", 5, "high")],
+}
+
+// OpenCode v2.6.7 oc-2 avatar and surface colors, in Sources palette order.
+function themeFixture(dark = true) {
+  const names = ["orange", "yellow", "cyan", "green", "red", "pink", "blue", "purple"]
+  const avatars = dark
+    ? ["723d22", "68552b", "005a6e", "196130", "7a1f23", "8c2d61", "263fa9", "361f83"]
+    : ["ee7330", "e7af36", "0096b8", "2eaf5a", "d92e3c", "e4429e", "3250df", "623be2"]
+  const colors = {
+    "bg-base": dark ? "#161616" : "#ffffff", "text-chrome": dark ? "#fafafa" : "#161616",
+    "surface-1": dark ? "#242424" : "#fafafa", "surface-2": dark ? "#2e2e2e" : "#f2f2f2",
+    "border-base": dark ? "#ffffff1a" : "#0000001a", "text-muted": dark ? "#aeaeae" : "#5c5c5c",
+    "status-success": "#6bd98b", "status-info": "#769fe5", "status-warning": "#e0ab72",
+    ...Object.fromEntries(names.map((name, i) => ["avatar-" + name, "#" + avatars[i] + "ff"])),
+  }
+  return { Current: () => ({ id: "oc-2" }), IsDark: () => dark, Resolve: name => colors[name] }
+}
+
+function paletteModule() {
+  const palette = { exports: null as any }
+  runInNewContext(paletteSrc, { module: palette })
+  return palette.exports
 }
 
 function fixture() {
@@ -53,8 +76,7 @@ function fixture() {
     segmented: props => ({ kind: "segmented", ...props }),
   }
   const environment = {
-    Theme: { Current: () => ({ id: "dark" }), IsDark: () => true,
-      Resolve: name => ({ "bg-base": "#151515", "text-chrome": "#fafafa", "status-success": "#6bd98b", "status-info": "#769fe5" })[name] || "#e0ab72" },
+    Theme: themeFixture(),
     App: { ReducedMotion: () => reduced },
     Server: {
       EncodeUri: encodeURIComponent,
@@ -79,6 +101,7 @@ function fixture() {
     },
   }
   const modules = { "@opencode/ui": ui, "@opencode/plugin": { defineWindow: fn => fn }, "./stats.js": statsModule() }
+  modules["./palette.js"] = paletteModule()
   const dashboard = { exports: null as any }
   runInNewContext(dashboardSrc, { module: dashboard, require: name => modules[name] })
   modules["./dashboard.js"] = dashboard.exports
@@ -553,6 +576,62 @@ test("90 daily reads settle in pairs across DST and reuse completed weeks", () =
   completed.clear()
   expect(load(7, "second").status).toBe("loading")
   expect([...pending]).toEqual([new Date(2026, 2, 30).getTime()])
+})
+
+test("model colors follow provider and model across ranks, filters and fresh windows", () => {
+  const f = fixture()
+  function color(tree, provider, id) {
+    const row = find(tree, "Expand " + provider + " / " + id)
+    const tile = find(tree, "tile-" + JSON.stringify([provider, id]))
+    const ink = nodes(row).find(n => n.icon === "models").color
+    expect(nodes(tile).find(n => n.icon === "models").color).toBe(ink)
+    return { ink, fill: tile.children[0].fill, border: tile.children[0].border }
+  }
+  const first = color(f.render(), "alpha", "shared")
+  expect(color(f.render(), "beta", "shared")).not.toEqual(first)
+  find(f.render(), "range").onChange({ value: "30" })
+  f.set({ status: "ready", json: { ...data, models: [model("beta", "shared", 10), model("alpha", "shared", 5)] } })
+  expect(color(f.render(), "alpha", "shared")).toEqual(first)
+  find(f.render(), "scope").onChange({ value: "project" })
+  f.set({ status: "ready", json: { ...data, models: [model("alpha", "shared", 15, "custom")] } })
+  expect(color(f.render(), "alpha", "shared")).toEqual(first)
+  expect(color(fixture().render(), "alpha", "shared")).toEqual(first)
+})
+
+test("all eight avatar hues adapt to the theme and keep icons legible", () => {
+  const palette = paletteModule()
+  function light(hex) {
+    const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map(x => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)
+    return 0.05 + 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  for (const dark of [true, false]) {
+    const theme = themeFixture(dark)
+    const tones = palette(theme)
+    const models = Array.from({ length: 8 }, (_, i) => tones.model(JSON.stringify(["local", "atlas-" + i])))
+    expect(new Set(models.map(m => m.ink)).size).toBe(8)
+    // The pair ["alpha","shared"] maps to orange with Sources' code-point hash.
+    expect(tones.model('["alpha","shared"]').ink).toBe(dark ? "#a88978" : "#d86a2d")
+    expect(tones.model('["custom-🪻","atlas"]')).toBe(models[7])
+    expect(tones.model('["a/b","c"]')).not.toBe(tones.model('["a","b/c"]'))
+    for (const tone of [...models, tones.other]) {
+      const ratio = light(tone.icon) / light(tone.top)
+      expect(dark ? ratio : 1 / ratio).toBeGreaterThanOrEqual(6.4)
+    }
+  }
+})
+
+test("models with a shared hue still highlight and expand independently", () => {
+  const { render, set } = fixture()
+  set({ status: "ready", json: { ...data, models: [model("local", "atlas-0", 8), model("local", "atlas-8", 7)] } })
+  const tile = i => find(render(), "tile-" + JSON.stringify(["local", "atlas-" + i]))
+  expect(tile(0).children[0].fill).toBe(tile(8).children[0].fill)
+  tile(8).onHover({ entered: true })
+  expect(tile(0).children[0].borderWidth).toBe(0.5)
+  expect(tile(8).children[0].borderWidth).toBe(1)
+  tile(8).onPress()
+  expect(find(render(), "Expand local / atlas-0")).toBeDefined()
+  expect(find(render(), "Collapse local / atlas-8")).toBeDefined()
 })
 
 test("metric changes rerank the treemap and ledger, with shared hover and selection", () => {
