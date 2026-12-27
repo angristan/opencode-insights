@@ -2,8 +2,9 @@ const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
 const palette = require("./palette.js")
 const { dashboard, placeholder } = require("./dashboard.js")
+const { toolRows, rate } = require("./tools.js")
 const chart = require("./chart.js")
-const { period, summarize, tokenTotal, dailyUsage } = require("./stats.js")
+const { period, summarize, summarizeTools, tokenTotal, dailyUsage } = require("./stats.js")
 
 const muted = { size: 12, lineHeight: 16, color: "text-muted" }
 const button = { role: "button", focusable: true, radius: 5, hover: "surface-hover", press: "surface-press" }
@@ -18,7 +19,7 @@ module.exports = plugin.defineWindow(ctx => {
   const i18n = ctx.GetService("I18n")
   const changed = ctx.CreateSignal()
   const history = new Map()
-  let snapshot, revision = 0
+  let snapshot, toolSnapshot, revision = 0
   const state = { mode: "responses", days: "7", scope: "all", model: null, day: null, version: 0,
     hoverModel, clearHover, resetModels }
   const number = n => i18n.Number(n)
@@ -133,23 +134,55 @@ module.exports = plugin.defineWindow(ctx => {
     tickCost: n => "$" + i18n.Number(n, { maxFraction: 7 }),
   }
 
+  function measures(width, title) {
+    const items = [
+      { id: "responses", label: width < 245 ? "Resp." : "Responses" },
+      { id: "tokens", label: width < 215 ? "Tok." : "Tokens" }, { id: "cost", label: "Cost" }, { id: "tools", label: "Tools" },
+    ]
+    const picker = ui.tabs({
+      key: "measure", items, value: state.mode, variant: "underline", size: "small",
+      onChange({ value }) {
+        if (!items.some(item => item.id === value) || state.mode === value) return
+        state.mode = value
+        resetModels()
+        state.day = null
+        changed.Fire()
+      },
+    })
+    const show = title && width >= 340
+    return ui.row({ key: "measures", w: "full", align: "center", scrollX: width < 190,
+      justify: show ? "between" : width < 190 ? "start" : "center" }, [
+      show ? ui.text(title, muted) : null, picker,
+    ])
+  }
+
   function headline(data, width) {
-    const values = data && {
+    const tools = state.mode === "tools"
+    const values = data && (tools ? {
+      tools: number(data.calls) + (data.calls === 1 ? " tool call" : " tool calls"),
+      success: data.succeeded + data.failed ? rate(data.succeeded, data.succeeded + data.failed) + " succeeded" : "No finished calls",
+      failed: number(data.failed) + " failed" + (data.unfinished ? " · " + number(data.unfinished) + " unfinished" : ""),
+    } : {
       responses: format.responses(data.steps),
       tokens: format.tokens(tokenTotal(data.tokens)),
       cost: format.cost(data.cost),
-    }
+    })
     const others = values && Object.keys(values).filter(id => id !== state.mode)
     const primary = ui.row({ align: "center", gap: 7, h: 20 }, [
       ui.icon("usage-bars", { size: 16, color: "icon-base" }),
       values ? ui.text(values[state.mode], { size: 16, lineHeight: 20, color: "text-chrome", weight: "medium", tabular: true })
         : placeholder(Math.min(126, width - 24), 12),
     ])
-    const second = ui.row({ align: "center", wrap: true, gap: 6, minH: 16 }, values ? [
-      ui.text(values[others[0]], muted), ui.text("·", muted), ui.text(values[others[1]], muted),
-    ] : [placeholder(68), placeholder(54)])
-    const props = { key: "headline", w: "full", opacity: state.summaryOpacity }
-    return width >= 440
+    const stack = tools && width < 285
+    const secondary = values ? [
+      ui.text(values[others[0]], muted), stack ? null : ui.text("·", muted),
+      ui.text(values[others[1]], { ...muted, wrap: true }),
+    ] : [placeholder(68), placeholder(54)]
+    const second = stack ? ui.col({ gap: 2, minH: 34 }, secondary)
+      : ui.row({ align: "center", wrap: true, gap: 6, minH: 16 }, secondary)
+    const props = { key: "headline", w: "full", opacity: state.summaryOpacity,
+      help: tools ? "Success and failure rates use finished calls. OpenCode counts Code Mode as execute. Nested operations aren’t listed separately. Time zone: " + state.period.zone : undefined }
+    return width >= (tools ? 510 : 440)
       ? ui.row({ ...props, align: "center", gap: 7 }, [primary, ui.text("·", muted), second])
       : ui.col({ ...props, gap: 3 }, [primary, second])
   }
@@ -189,12 +222,12 @@ module.exports = plugin.defineWindow(ctx => {
 
   ctx.AddCommand({
     id: "open", title: "Show local usage", requiresSession: true,
-    keywords: "activity cost tokens models statistics", slash: { name: "local-stats" },
+    keywords: "activity cost tokens models tools statistics", slash: { name: "local-stats" },
     run: () => layout.OpenPanel("dashboard"),
   })
   ctx.AddPanel({
     id: "dashboard", title: "Local usage", icon: "usage-bars", pane: "side",
-    description: "Activity, tokens and reported cost on this server",
+    description: "Tool calls, activity, tokens and reported cost on this server",
     mobile: { title: "Local usage", kind: "menu", order: 70, icon: "usage-bars" },
     onFocus: refresh,
     onClose: stopTimers,
@@ -220,10 +253,12 @@ module.exports = plugin.defineWindow(ctx => {
         state.period = period(now, Number(state.days))
       }
       const { from, zone, days } = state.period
-      const base = "/api/experimental/session/stats?tools=none&timezone=" + server.EncodeUri(zone) +
+      const tools = state.mode === "tools"
+      const params = "&timezone=" + server.EncodeUri(zone) +
         (scope === "project" ? "&project=" + server.EncodeUri(project) : "")
+      const base = "/api/experimental/session/stats?tools=" + (tools ? "detail" : "none") + params
       const path = base + "&from=" + from
-      const source = JSON.stringify([session.serverId, base])
+      const source = JSON.stringify([session.serverId, params])
       if (state.source !== source) {
         state.source = source
         state.allModels = false
@@ -234,7 +269,37 @@ module.exports = plugin.defineWindow(ctx => {
       // keeps the last snapshot mounted so the scroll position survives.
       const query = source + ":" + from
       if (snapshot?.query !== query) snapshot = undefined
+      if (toolSnapshot?.query !== query) toolSnapshot = undefined
+      if (state.toolQuery !== query) {
+        state.toolQuery = query
+        state.tool = null
+        state.allTools = false
+      }
       const result = server.Resource(path, version, { server: session.serverId })
+      const motion = !app.ReducedMotion()
+      const memoKey = dailyStatus => [version, state.mode, result.generation, result.status, dailyStatus, motion,
+        state.summaryOpacity, state.plotOpacity, theme.Current().id, theme.IsDark(), width, changed.Version(), i18n.Locale().id].join(":")
+      const panel = rows => ui.col({ key: "usage-scroll", w: "full", h: "full", scrollY: true, px: pad, py: 14, gap: 12 }, rows)
+      if (tools) {
+        if (result.status === "ready" && (toolSnapshot?.version !== version || toolSnapshot.generation !== result.generation)) {
+          const data = summarizeTools((result.json?.data ?? result.json)?.tools)
+          toolSnapshot = data ? { query, version, generation: result.generation, data } : undefined
+        } else if (result.status === "error") toolSnapshot = undefined
+        const data = toolSnapshot?.data
+        const pending = !data && result.status === "loading"
+        transition(query + ":tools", pending ? "summary" : data ? "ready" : null, motion)
+        return view.Memo("usage", memoKey(), () => {
+          const rows = [filters(scope, project, width)]
+          if (pending || data?.totals.calls) rows.push(headline(data?.totals, width))
+          rows.push(measures(width, "Tool calls"))
+          if (!pending && !data) rows.push(ui.text("Tool statistics unavailable. Try refreshing.", { ...muted, wrap: true }))
+          else if (data && !data.usage.length) rows.push(ui.text(data.totals.calls ? "No named tools." : "No tool calls in this period.", muted))
+          else rows.push(ui.col({ key: "tools", w: "full", opacity: state.summaryOpacity,
+            role: pending ? "status" : undefined, label: pending ? "Loading tool statistics" : undefined },
+            [toolRows(data, width, state, changed, format, palette(theme))]))
+          return panel(rows)
+        })
+      }
       if (result.status === "ready" && (snapshot?.version !== version || snapshot.generation !== result.generation)) {
         const data = summarize(result.json?.data ?? result.json, days)
         const previous = snapshot?.daily?.values ? { data: snapshot.data, daily: snapshot.daily } : undefined
@@ -259,7 +324,6 @@ module.exports = plugin.defineWindow(ctx => {
       const shown = waiting && snapshot.previous ? snapshot.previous : snapshot
       const data = shown?.data
       const daily = shown?.daily ?? { status: "loading" }
-      const motion = !app.ReducedMotion()
       let stage = null
       if (!data && result.status === "loading") stage = "summary"
       if (data && !empty) {
@@ -267,11 +331,10 @@ module.exports = plugin.defineWindow(ctx => {
         if (stage === "loading") stage = "daily"
       }
       transition(query + ":" + state.mode, stage, motion)
-      const key = [version, result.generation, result.status, snapshot?.daily?.status, motion,
-        state.summaryOpacity, state.plotOpacity, theme.Current().id, theme.IsDark(), width, changed.Version(), i18n.Locale().id].join(":")
-      return view.Memo("usage", key, () => {
+      return view.Memo("usage", memoKey(snapshot?.daily?.status), () => {
         const tones = palette(theme)
         const rows = [filters(scope, project, width)]
+        if (empty || (!data && result.status !== "loading")) rows.push(measures(width))
         if (!data && result.status !== "loading") {
           rows.push(ui.text("Usage unavailable. Try refreshing.", { ...muted, wrap: true }))
         } else if (empty) {
@@ -279,11 +342,14 @@ module.exports = plugin.defineWindow(ctx => {
         } else {
           const parts = dashboard(data, width, state, changed, format, motion, tones)
           rows.push(headline(data, width))
-          rows.push(chart(data, daily, width, state, changed, format, tones, parts.map))
+          rows.push(ui.col({ w: "full", gap: 5 }, [
+            measures(width, parts.map ? "Model mix" : "Activity"),
+            chart(data, daily, width, state, changed, format, tones, parts.map),
+          ]))
           rows.push(ui.col({ key: "breakdown", w: "full", gap: 12, opacity: state.summaryOpacity },
             [parts.activity, ...parts.models, parts.tokens]))
         }
-        return ui.col({ key: "usage-scroll", w: "full", h: "full", scrollY: true, px: pad, py: 14, gap: 12 }, rows)
+        return panel(rows)
       })
     },
   })

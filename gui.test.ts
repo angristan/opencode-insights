@@ -3,6 +3,7 @@ import { runInNewContext } from "node:vm"
 
 const src = await Bun.file(import.meta.dir + "/gui/init.js").text()
 const statsSrc = await Bun.file(import.meta.dir + "/gui/stats.js").text()
+const toolsSrc = await Bun.file(import.meta.dir + "/gui/tools.js").text()
 const chartSrc = await Bun.file(import.meta.dir + "/gui/chart.js").text()
 const paletteSrc = await Bun.file(import.meta.dir + "/gui/palette.js").text()
 const dashboardSrc = await Bun.file(import.meta.dir + "/gui/dashboard.js").text()
@@ -105,6 +106,9 @@ function fixture() {
   const dashboard = { exports: null as any }
   runInNewContext(dashboardSrc, { module: dashboard, require: name => modules[name] })
   modules["./dashboard.js"] = dashboard.exports
+  const tools = { exports: null as any }
+  runInNewContext(toolsSrc, { module: tools, require: name => modules[name] })
+  modules["./tools.js"] = tools.exports
   const chart = { exports: null as any }
   runInNewContext(chartSrc, { module: chart, require: name => modules[name] })
   modules["./chart.js"] = chart.exports
@@ -808,4 +812,154 @@ test("compact rows keep namesakes distinct, and hover clears after leaving the p
   panel.onClose()
   panel.onFocus()
   expect(row().fill).toBeUndefined()
+})
+
+function tool(name, calls, failed = 0, unfinished = 0, durationP50?) {
+  return { name, calls, succeeded: calls - failed - unfinished, failed, unfinished, durationP50 }
+}
+
+function detail(usage = [tool("custom/read", 20, 1, 1, 1250), tool("execute", 80, 2, 0, 90.5)]) {
+  const totals = { calls: 0, succeeded: 0, failed: 0, unfinished: 0 }
+  for (const row of usage) for (const key of Object.keys(totals)) totals[key] += row[key]
+  return { mode: "detail", totals, usage }
+}
+
+test("Tools requests only the selected aggregate and leaves the other measures unchanged", () => {
+  const { render, reads, set, route } = fixture()
+  expect(find(render(), "measure").items.map(item => item.id)).toEqual(["responses", "tokens", "cost", "tools"])
+  find(render(), "scope").onChange({ value: "project" })
+  find(render(), "range").onChange({ value: "90" })
+  find(render(), "measure").onChange({ value: "tools" })
+  expect(reads.every(r => r.path.includes("tools=none"))).toBe(true)
+  reads.length = 0
+  set({ status: "ready", json: { data: { tools: detail() } } })
+  expect(render(440, false)).toBeNull()
+  expect(reads).toHaveLength(0)
+  const tree = render()
+  expect(reads).toHaveLength(1)
+  const period = statsModule().period(now, 90)
+  expect(reads[0].path).toBe("/api/experimental/session/stats?tools=detail&timezone=" +
+    encodeURIComponent(period.zone) + "&project=p%2Fa%26b&from=" + period.from)
+  expect(reads[0].server).toBe("one")
+  expect(find(tree, "map")).toBeUndefined()
+  expect(find(tree, "daily")).toBeUndefined()
+  find(tree, "range").onChange({ value: "30" })
+  set({ status: "loading" })
+  expect(texts(render())).not.toContain("execute")
+  expect(reads.at(-1).path).toContain("from=" + statsModule().period(now, 30).from)
+  set({ status: "ready", json: { tools: detail() } })
+  find(render(), "scope").onChange({ value: "all" })
+  set({ status: "loading" })
+  expect(texts(render())).not.toContain("execute")
+  expect(reads.at(-1).path).not.toContain("project=")
+  set({ status: "ready", json: { tools: detail() } })
+  expect(texts(render())).toContain("execute")
+  route({ id: "s2", serverId: "two" })
+  set({ status: "loading" })
+  expect(texts(render())).not.toContain("execute")
+  expect(reads.at(-1).server).toBe("two")
+  expect(reads.every(r => r.path.includes("tools=detail") && !r.path.includes("&to="))).toBe(true)
+  find(render(), "measure").onChange({ value: "responses" })
+  set({ status: "ready", json: data })
+  expect(texts(render())).toContain("15 responses")
+  expect(reads.at(-1).path).toContain("tools=none")
+})
+
+test("ranked tool shares, outcome rates and median durations stay visible at each width", () => {
+  const { render, set, reads } = fixture()
+  find(render(), "measure").onChange({ value: "tools" })
+  set({ status: "ready", json: { ...data, tools: detail() } })
+  for (const width of [224, 320, 440, 700]) {
+    const tree = render(width)
+    expect(texts(find(tree, "headline")).filter(text => text !== "·")).toEqual([
+      "100 tool calls", "96.97% succeeded", "3 failed · 1 unfinished",
+    ])
+    const rows = nodes(tree).filter(n => n.key?.startsWith("tool-"))
+    expect(rows.map(r => r.key)).toEqual(["tool-execute", "tool-custom/read"])
+    expect(texts(rows[0])).toEqual(["execute", "80", "2.5%", "90.5 ms"])
+    expect(texts(rows[1])).toEqual(["custom/read", "20", "5.26%", "1.25 s"])
+    for (const [i, share] of [0.8, 0.2].entries()) {
+      const track = nodes(rows[i]).find(n => n.h === 3 && n.children.length)
+      expect(track.children[0].w).toBe(Math.round(track.w * share))
+    }
+  }
+  const last = reads.at(-1)
+  find(render(), "tool-custom/read").children[0].onPress()
+  expect(texts(render())).toContain("18 succeeded · 1 failed · 1 unfinished")
+  expect(texts(render())).toContain("custom/read · 20 calls · 20% of calls")
+  find(render(), "tool-execute").children[0].onPress()
+  expect(texts(render())).not.toContain("18 succeeded · 1 failed · 1 unfinished")
+  expect(texts(render())).toContain("78 succeeded · 2 failed · 0 unfinished")
+  expect(reads.at(-1)).toEqual(last)
+})
+
+test("tool loading retains same-scope figures, never fabricates readings and supports retry", () => {
+  const { render, set, reads, advance, frame } = fixture()
+  find(render(), "measure").onChange({ value: "tools" })
+  set({ status: "loading" })
+  expect(find(render(), "tools").role).toBe("status")
+  expect(texts(render()).join(" ")).not.toMatch(/Loading|%|execute|responses|tool calls/)
+  set({ status: "ready", json: { tools: detail() } })
+  expect(find(render(), "tools").opacity).toBeLessThan(1)
+  advance(150)
+  find(render(), "Refresh usage").onPress()
+  const version = reads.at(-1).version
+  set({ status: "loading" })
+  expect(find(render(), "tools").opacity).toBe(1)
+  expect(texts(render())).toContain("execute")
+  expect(reads.at(-1).version).not.toBe(version)
+  expect(frame()).toBeUndefined()
+  for (const result of [{ status: "error" }, { status: "ready", json: { tools: { mode: "none" } } },
+    { status: "ready", json: { tools: { ...detail(), usage: [null] } } },
+    { status: "ready", json: { tools: { ...detail(), totals: detail([]).totals } } }]) {
+    set(result)
+    expect(texts(render())).toContain("Tool statistics unavailable. Try refreshing.")
+    expect(texts(render())).not.toContain("execute")
+    expect(find(render(), "measure").value).toBe("tools")
+    find(render(), "Refresh usage").onPress()
+  }
+  set({ status: "ready", json: { tools: detail([]) } })
+  expect(texts(render())).toContain("No tool calls in this period.")
+  find(render(), "measure").onChange({ value: "responses" })
+  expect(find(render(), "measure").value).toBe("responses")
+})
+
+test("tool details distinguish missing and zero durations, tiny rates and unnamed calls", () => {
+  const { render, set, reduce, frame } = fixture()
+  reduce()
+  find(render(), "measure").onChange({ value: "tools" })
+  set({ status: "loading" })
+  render()
+  const tools = detail([tool("busy", 100000, 1, 0, 0), tool("slow", 10, 0, 0, 90000), tool("waiting", 1, 0, 1)])
+  tools.totals.calls++
+  tools.totals.succeeded++
+  set({ status: "ready", json: { tools } })
+  expect(texts(render())).toContain("100,012 tool calls")
+  expect(texts(render())).toContain(">99.99% succeeded")
+  expect(texts(find(render(), "tool-busy"))).toEqual(["busy", "100,000", "<0.01%", "0 ms"])
+  expect(texts(find(render(), "tool-slow"))).toContain("1.5 min")
+  expect(texts(find(render(), "tool-waiting"))).toEqual(["waiting", "1", "—", "—"])
+  expect(frame()).toBeUndefined()
+  set({ status: "ready", json: { tools: { ...tools, usage: [] } } })
+  expect(texts(render())).toContain("No named tools.")
+  set({ status: "ready", json: { tools: detail([tool("waiting", 1, 0, 1)]) } })
+  expect(texts(render())).toContain("No finished calls")
+  expect(texts(render())).toContain("1 tool call")
+})
+
+test("the full tool list and its disclosures reset on scope changes", () => {
+  const { render, set } = fixture()
+  find(render(), "measure").onChange({ value: "tools" })
+  const tools = detail(Array.from({ length: 16 }, (_, i) => tool("custom_" + i, 16 - i)))
+  set({ status: "ready", json: { tools } })
+  expect(find(render(), "tool-custom_15")).toBeUndefined()
+  find(render(), "Show all 16 tools").onPress()
+  find(render(), "tool-custom_15").children[0].onPress()
+  expect(texts(render())).toContain("1 succeeded · 0 failed · 0 unfinished")
+  find(render(), "scope").onChange({ value: "project" })
+  expect(find(render(), "tool-custom_15")).toBeUndefined()
+  find(render(), "Show all 16 tools").onPress()
+  expect(texts(render())).not.toContain("1 succeeded · 0 failed · 0 unfinished")
+  find(render(), "Show fewer tools").onPress()
+  expect(find(render(), "tool-custom_15")).toBeUndefined()
 })

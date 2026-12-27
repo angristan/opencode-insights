@@ -70,6 +70,24 @@ function summarize(data, days) {
   }
 }
 
+function summarizeTools(tools) {
+  const valid = row => [row?.calls, row?.succeeded, row?.failed, row?.unfinished].every(count) &&
+    row.calls === row.succeeded + row.failed + row.unfinished
+  if (tools?.mode !== "detail" || !valid(tools.totals) || !Array.isArray(tools.usage)) return null
+  const names = new Set()
+  // OpenCode counts unnamed calls in the totals only.
+  const remaining = { ...tools.totals }
+  for (const row of tools.usage) {
+    if (!valid(row) || !row.calls || typeof row.name !== "string" || !row.name || names.has(row.name)) return null
+    names.add(row.name)
+    for (const key of ["succeeded", "failed", "unfinished"]) {
+      remaining[key] -= row[key]
+      if (remaining[key] < 0) return null
+    }
+  }
+  return { totals: tools.totals, usage: tools.usage.slice().sort((a, b) => b.calls - a.calls) }
+}
+
 function tokenTotal(t) {
   return t.input + t.output + t.reasoning + t.cache.read + t.cache.write
 }
@@ -145,4 +163,4 @@ function dailyUsage(server, context, data, cache) {
   return { status: "ready", values, data: reconciled() ? data : { ...data, tokens, cost } }
 }
 
-module.exports = { period, summarize, tokenTotal, dailyUsage }
+module.exports = { period, summarize, summarizeTools, tokenTotal, dailyUsage }

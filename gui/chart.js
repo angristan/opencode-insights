@@ -3,11 +3,6 @@ const { placeholder } = require("./dashboard.js")
 const { tokenTotal } = require("./stats.js")
 
 const muted = { size: 11, lineHeight: 14, color: "text-muted", tabular: true, noWrap: true }
-const choices = [
-  { id: "responses", label: "Responses" },
-  { id: "tokens", label: "Tokens" },
-  { id: "cost", label: "Cost" },
-]
 const explanations = {
   responses: "One prompt can lead to several model responses, including subagent responses.",
   tokens: "Includes input, output, reasoning, cache reads and cache writes.",
@@ -36,16 +31,6 @@ module.exports = function chart(data, daily, width, state, changed, format, tone
   const value = selected ? values[index] : total
   const readout = value == null ? null : selected && money && value > 0 && value < 0.01
     ? format.tickCost(value) + " USD" : format[mode](value)
-  const picker = ui.tabs({
-    key: "measure", items: choices, value: mode, variant: "underline", size: "small",
-    onChange({ value }) {
-      if (!choices.some(item => item.id === value) || mode === value) return
-      state.mode = value
-      state.resetModels()
-      state.day = null
-      changed.Fire()
-    },
-  })
   const title = selected ? selected.date : state.days + " days"
   const heading = ui.row({ key: "readout", align: "center", justify: "between", gap: 6,
     help: explanations[mode] + " Time zone: " + state.period.zone }, [
@@ -54,16 +39,12 @@ module.exports = function chart(data, daily, width, state, changed, format, tone
       opacity: state.summaryOpacity, tabular: true, noWrap: true }) : placeholder(78),
   ])
   const height = 86
-  const head = ui.row({ w: "full", align: "center", justify: width >= 300 ? "between" : "center" }, [
-    width >= 300 ? ui.text(map ? "Model mix" : "Activity", { ...muted, size: 12 }) : null,
-    picker,
-  ])
   const dailyHeader = ui.row({ w: "full", align: "center", justify: "between", h: 20 }, [
     width >= 305 ? ui.text("Daily " + (money ? "cost" : mode), { ...muted, size: 12 }) : null, heading,
   ])
   function panel(children) {
     return ui.col({ key: "chart", gap: 5, w: "full" }, [
-      head, map, map ? ui.box({ h: 4 }) : null, dailyHeader,
+      map, map ? ui.box({ h: 4 }) : null, dailyHeader,
       ui.col({ w: "full", gap: 3, px: 9, pt: 6, pb: 5, radius: 6, fill: "surface-1", border: "border-weak", borderWidth: 0.5 }, children),
     ])
   }

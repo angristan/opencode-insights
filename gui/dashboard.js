@@ -274,4 +274,4 @@ function dashboard(data, width, state, changed, format, motion, tones) {
   }
 }
 
-module.exports = { dashboard, placeholder }
+module.exports = { dashboard, placeholder, table, cell, bar }
