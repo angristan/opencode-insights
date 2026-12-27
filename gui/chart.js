@@ -1,4 +1,5 @@
 const ui = require("@opencode/ui")
+const { placeholder } = require("./dashboard.js")
 const { tokenTotal } = require("./stats.js")
 
 const muted = { size: 11, lineHeight: 14, color: "text-muted", tabular: true, noWrap: true }
@@ -33,7 +34,7 @@ module.exports = function chart(data, daily, width, state, changed, format, moti
   const selected = index != null && days[index]
   const total = !data ? null : money ? data.cost : mode === "tokens" ? tokenTotal(data.tokens) : data.steps
   const value = selected ? values[index] : total
-  const readout = value == null ? "…" : selected && money && value > 0 && value < 0.01
+  const readout = value == null ? null : selected && money && value > 0 && value < 0.01
     ? format.tickCost(value) + " USD" : format[mode](value)
   const picker = ui.tabs({
     key: "measure", items: choices, value: mode, variant: "underline", size: "small",
@@ -49,7 +50,8 @@ module.exports = function chart(data, daily, width, state, changed, format, moti
   const heading = ui.row({ key: "readout", align: "center", justify: "between", gap: 6,
     help: explanations[mode] + " Time zone: " + state.period.zone }, [
     ui.text(title, muted),
-    ui.text(readout, { size: 12, weight: "medium", lineHeight: 16, color: "text-chrome", tabular: true, noWrap: true }),
+    readout ? ui.text(readout, { size: 12, weight: "medium", lineHeight: 16, color: "text-chrome",
+      opacity: state.summaryOpacity, tabular: true, noWrap: true }) : placeholder(78),
   ])
   const height = 86
   const head = ui.row({ w: "full", align: "center", justify: width >= 300 ? "between" : "center" }, [
@@ -65,13 +67,30 @@ module.exports = function chart(data, daily, width, state, changed, format, moti
       ui.col({ w: "full", gap: 3, px: 9, pt: 6, pb: 5, radius: 6, fill: "surface-1", border: "border-weak", borderWidth: 0.5 }, children),
     ])
   }
+  function dates(axisWidth, peak) {
+    const peakLabel = peak == null ? placeholder(56)
+      : ui.text("Peak " + (money ? format.tickCost(peak) : format.compact(peak)), muted)
+    return ui.row({ w: "full", pl: axisWidth + 8, h: 14, align: "center", justify: "between" }, [
+      ui.text(state.period.days[0], muted),
+      width >= 315 ? peakLabel : null,
+      ui.text("Today", muted),
+    ])
+  }
   if (!values) {
-    const message = !data ? "Loading usage…"
-      : daily.status === "error" ? "Daily totals unavailable. Try refreshing." : "Loading daily totals…"
-    return panel([
-      ui.col({ key: "pending", h: height + 17, w: "full", align: "center", justify: "center" }, [
-        ui.text(message, { ...muted, noWrap: false, wrap: true }),
+    if (data && daily.status === "error") return panel([
+      ui.col({ h: height + 17, w: "full", align: "center", justify: "center" }, [
+        ui.text("Daily totals unavailable. Try refreshing.", { ...muted, noWrap: false, wrap: true }),
       ]),
+    ])
+    // Keep the plot and date row in place without drawing invented values.
+    return panel([
+      ui.col({ key: "pending", role: "status", label: data ? "Loading daily totals" : "Loading usage",
+        w: "full", h: height, justify: "between" }, [24, 21, 24, 18, 8].map(w =>
+        ui.row({ w: "full", h: 14, gap: 8, align: "center" }, [
+          ui.row({ w: 28, justify: "end" }, [placeholder(w, 6)]),
+          ui.box({ grow: 1, h: 1, fill: "border-weak" }),
+        ]))),
+      dates(28),
     ])
   }
   const peak = Math.max(...values)
@@ -112,13 +131,9 @@ module.exports = function chart(data, daily, width, state, changed, format, moti
   return panel([
     ui.row({
       key: "plot-" + mode + "-" + days.length + "-" + state.scope,
-      w: "full", gap: 8, opacity: state.opacity,
-      enter: motion && state.opacity === 1 ? "fade spring:0.16:0" : "none", exit: "none",
+      w: "full", gap: 8, opacity: state.plotOpacity,
+      enter: motion && state.plotOpacity === 1 ? "fade spring:0.16:0" : "none", exit: "none",
     }, [axisColumn, plot]),
-    ui.row({ w: "full", pl: axisWidth + 8, justify: "between" }, [
-      ui.text(days[0].date, muted),
-      width >= 315 ? ui.text("Peak " + (money ? format.tickCost(peak) : format.compact(peak)), muted) : null,
-      ui.text("Today", muted),
-    ]),
+    dates(axisWidth, peak),
   ])
 }

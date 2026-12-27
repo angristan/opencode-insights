@@ -1,6 +1,6 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
-const { dashboard, palette } = require("./dashboard.js")
+const { dashboard, palette, placeholder } = require("./dashboard.js")
 const chart = require("./chart.js")
 const { period, summarize, tokenTotal, dailyUsage } = require("./stats.js")
 
@@ -20,12 +20,14 @@ module.exports = plugin.defineWindow(ctx => {
   let snapshot, revision = 0
   const state = { mode: "responses", days: "7", scope: "all", model: null, day: null, version: 0 }
   const number = n => i18n.Number(n)
-  let timer, frame, pendingPlot, activePlot
+  const fades = new Map()
+  let timer, frame, lastView, lastStage
 
   function stopFade() {
     if (frame != null) clearTimeout(frame)
-    frame = activePlot = pendingPlot = undefined
-    state.opacity = 1
+    fades.clear()
+    frame = lastView = lastStage = undefined
+    state.summaryOpacity = state.plotOpacity = 1
   }
 
   function stopTimers() {
@@ -36,24 +38,34 @@ module.exports = plugin.defineWindow(ctx => {
   }
   ctx.Disposing.Connect(stopTimers)
 
-  // OpenCode applies completed Resource reads without native transitions.
-  // Fade a newly loaded plot on the frame clock; cached switches use enter.
-  function transition(id, loading, ready, motion) {
-    if (motion && ready && activePlot === id) return
-    const reveal = motion && ready && pendingPlot === id
-    stopFade()
-    if (motion && loading) pendingPlot = id
-    if (!reveal) return
-    activePlot = id
-    state.opacity = 0.2
-    const start = Date.now()
-    function tick() {
-      const t = Math.min(1, Math.max(0, (Date.now() - start) / 140))
-      state.opacity = 1 - 0.8 * (1 - t) ** 2
-      frame = t < 1 ? setTimeout(tick, 16) : undefined
-      changed.Fire()
+  // Resource reads complete without native transitions. Only fade in content
+  // that replaces a placeholder; a refresh with visible data stays opaque.
+  // Daily totals can arrive while the summary is still fading.
+  function tick() {
+    const now = Date.now()
+    const progress = start => Math.min(1, Math.max(0, (now - start) / 140))
+    for (const [key, start] of fades) {
+      const t = progress(start)
+      state[key] = 1 - 0.8 * (1 - t) ** 2
+      if (t === 1) fades.delete(key)
     }
-    frame = setTimeout(tick, 16)
+    frame = fades.size ? setTimeout(tick, 16) : undefined
+    changed.Fire()
+  }
+
+  function fade(key) {
+    state[key] = 0.2
+    fades.set(key, Date.now())
+    if (frame == null) frame = setTimeout(tick, 16)
+  }
+
+  function transition(id, stage, motion) {
+    if (!motion || id !== lastView || stage == null || stage === "summary") stopFade()
+    if (!motion) return
+    if (lastStage === "summary") fade("summaryOpacity")
+    if (stage === "ready" && (lastStage === "summary" || lastStage === "daily")) fade("plotOpacity")
+    lastView = id
+    lastStage = stage
   }
 
   // Only the visible panel needs a fresh snapshot. A hidden tab stops
@@ -92,22 +104,24 @@ module.exports = plugin.defineWindow(ctx => {
   }
 
   function headline(data, width) {
-    const values = {
+    const values = data && {
       responses: format.responses(data.steps),
       tokens: format.tokens(tokenTotal(data.tokens)),
       cost: format.cost(data.cost),
     }
-    const others = Object.keys(values).filter(id => id !== state.mode)
-    const primary = ui.row({ align: "center", gap: 7 }, [
+    const others = values && Object.keys(values).filter(id => id !== state.mode)
+    const primary = ui.row({ align: "center", gap: 7, h: 20 }, [
       ui.icon("usage-bars", { size: 16, color: "icon-base" }),
-      ui.text(values[state.mode], { size: 16, lineHeight: 20, color: "text-chrome", weight: "medium", tabular: true }),
+      values ? ui.text(values[state.mode], { size: 16, lineHeight: 20, color: "text-chrome", weight: "medium", tabular: true })
+        : placeholder(Math.min(126, width - 24), 12),
     ])
-    const second = ui.row({ align: "center", wrap: true, gap: 6 }, [
+    const second = ui.row({ align: "center", wrap: true, gap: 6, minH: 16 }, values ? [
       ui.text(values[others[0]], muted), ui.text("·", muted), ui.text(values[others[1]], muted),
-    ])
+    ] : [placeholder(68), placeholder(54)])
+    const props = { key: "headline", w: "full", opacity: state.summaryOpacity }
     return width >= 440
-      ? ui.row({ w: "full", align: "center", gap: 7 }, [primary, ui.text("·", muted), second])
-      : ui.col({ w: "full", gap: 3 }, [primary, second])
+      ? ui.row({ ...props, align: "center", gap: 7 }, [primary, ui.text("·", muted), second])
+      : ui.col({ ...props, gap: 3 }, [primary, second])
   }
 
   function filters(scope, project, width) {
@@ -214,17 +228,19 @@ module.exports = plugin.defineWindow(ctx => {
       const data = shown?.data
       const daily = shown?.daily ?? { status: "loading" }
       const motion = !app.ReducedMotion()
-      const ready = data && !empty && (!needsDays || daily.status === "ready")
-      const loading = !ready && (result.status === "loading" || waiting)
-      transition(query + ":" + state.mode, loading, ready, motion)
+      let stage = null
+      if (!data && result.status === "loading") stage = "summary"
+      if (data && !empty) {
+        stage = needsDays ? daily.status : "ready"
+        if (stage === "loading") stage = "daily"
+      }
+      transition(query + ":" + state.mode, stage, motion)
       const key = [version, result.generation, result.status, snapshot?.daily?.status, motion,
-        state.opacity, theme.Current().id, theme.IsDark(), width, changed.Version(), i18n.Locale().id].join(":")
+        state.summaryOpacity, state.plotOpacity, theme.Current().id, theme.IsDark(), width, changed.Version(), i18n.Locale().id].join(":")
       return view.Memo("usage", key, () => {
         const tones = palette(theme)
         const rows = [filters(scope, project, width)]
-        if (!data && result.status === "loading") {
-          rows.push(chart(null, daily, width, state, changed, format, motion, tones))
-        } else if (!data) {
+        if (!data && result.status !== "loading") {
           rows.push(ui.text("Usage unavailable. Try refreshing.", { ...muted, wrap: true }))
         } else if (empty) {
           rows.push(ui.text("No activity in this period.", muted))
@@ -232,7 +248,8 @@ module.exports = plugin.defineWindow(ctx => {
           const parts = dashboard(data, width, state, changed, format, motion, tones)
           rows.push(headline(data, width))
           rows.push(chart(data, daily, width, state, changed, format, motion, tones, parts.map))
-          rows.push(parts.activity, ...parts.models, parts.tokens)
+          rows.push(ui.col({ key: "breakdown", w: "full", gap: 12, opacity: state.summaryOpacity },
+            [parts.activity, ...parts.models, parts.tokens]))
         }
         return ui.col({ key: "usage-scroll", w: "full", h: "full", scrollY: true, px: pad, py: 14, gap: 12 }, rows)
       })

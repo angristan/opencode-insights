@@ -39,6 +39,10 @@ function percent(share) {
   return Math.round(share * 100) + "%"
 }
 
+function placeholder(w, h = 8) {
+  return ui.box({ w, h, radius: 3, fill: "surface-3" })
+}
+
 function section(title, hint, children, help) {
   return ui.col({ key: title, w: "full", gap: 5 }, [
     ui.row({ w: "full", align: "center", gap: 6, h: 20 }, [
@@ -102,7 +106,7 @@ function split(items, width, height, leaf) {
 
 function dashboard(data, width, state, changed, format, motion, tones) {
   const mode = state.mode
-  const { ranked, total } = rank(data.models, mode, tones)
+  const { ranked, total } = rank(data?.models ?? [], mode, tones)
   const wide = width >= 510, narrow = width < 375
   const barW = Math.min(116, Math.round(width * (wide ? 0.2 : 0.15)))
   const amount = n => mode === "cost" ? format.cost(n).replace(" USD", "") : format.compact(n)
@@ -242,11 +246,25 @@ function dashboard(data, width, state, changed, format, motion, tones) {
     ])
   }
 
-  const map = total > 0 ? ui.box({ ...card, key: "map", pad: 3, fill: "surface-1" }, [
-    split(tiles, Math.floor(width) - 6, wide ? 96 : 88, tile),
+  const mapHeight = wide ? 96 : 88
+  const map = !data || total > 0 ? ui.box({
+    ...card, key: "map", pad: 3, fill: "surface-1", opacity: state.summaryOpacity,
+  }, [
+    data ? split(tiles, Math.floor(width) - 6, mapHeight, tile)
+      : ui.row({ w: "full", h: mapHeight, pad: 1, gap: 2 }, [
+        ui.box({ grow: 3, h: "full", radius: 4, fill: "surface-2" }),
+        ui.box({ grow: 2, h: "full", radius: 4, fill: "surface-2" }),
+      ]),
   ]) : null
   const models = []
-  if (ranked.length) {
+  if (!data) {
+    const rows = [0.32, 0.25, 0.29, 0.22].map(fraction =>
+      ui.row({ w: "full", h: stacked ? 44 : 30, px: 10, align: "center", gap: 8 }, [
+        placeholder(13, 13), placeholder(Math.min(128, width * fraction)), ui.box({ grow: 1 }),
+        placeholder(Math.min(72, width * 0.23)), width >= 260 ? placeholder(26) : null,
+      ]))
+    models.push(section(names[mode] + " by model", null, [table(rows)]))
+  } else if (ranked.length) {
     const limit = 8
     const shown = state.allModels ? ranked : ranked.slice(0, limit)
     if (!state.allModels && ranked.slice(limit).some(m => m.key === state.model)) {
@@ -266,19 +284,19 @@ function dashboard(data, width, state, changed, format, motion, tones) {
     models.push(section(names[mode] + " by model", hint, [table(rows)], "Model shares exclude compaction."))
   }
   const activity = [
-    ["Prompts", data.prompts, "speech-bubble"], ["Sessions", data.sessions, "new-session"],
-    ["Subagents", data.subagents, "branch-out"],
+    ["Prompts", data?.prompts, "speech-bubble"], ["Sessions", data?.sessions, "new-session"],
+    ["Subagents", data?.subagents, "branch-out"],
   ].map(([label, value, icon]) => ui.row({ align: "center", gap: 5, h: 20, w: width < 290 ? "full" : undefined }, [
     width >= 375 ? ui.icon(icon, { size: 13, color: "icon-weak" }) : null, ui.text(label, sub),
-    ui.text(format.number(value), { ...body, weight: "medium", tabular: true }),
+    data ? ui.text(format.number(value), { ...body, weight: "medium", tabular: true }) : placeholder(22),
   ]))
   return {
     map,
     activity: width < 290 ? ui.col({ w: "full", gap: 3 }, activity) :
       ui.row({ w: "full", justify: "between", align: "center" }, activity),
     models,
-    tokens: section("Tokens and cost", format.tokens(tokenTotal(data.tokens)), [table(tokenRows(data))]),
+    tokens: data ? section("Tokens and cost", format.tokens(tokenTotal(data.tokens)), [table(tokenRows(data))]) : null,
   }
 }
 
-module.exports = { dashboard, palette }
+module.exports = { dashboard, palette, placeholder }

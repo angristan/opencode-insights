@@ -151,7 +151,7 @@ test("only the active dashboard requests aggregate stats from the routed server"
   expect(texts(tree)).toContain("3.4K tokens")
   expect(texts(tree)).toContain("23K tokens")
   expect(texts(tree)).toContain("$0.02 USD")
-  expect(tree.children.at(-1).key).toBe("Tokens and cost")
+  expect(find(tree, "breakdown").children.at(-1).key).toBe("Tokens and cost")
   expect(find(tree, "readout").help).toContain(url.searchParams.get("timezone"))
   expect(render()).toBe(tree)
   find(tree, "Refresh usage").onPress()
@@ -194,7 +194,7 @@ test("project and range controls follow the routed session without leaking previ
   }
   route({ id: "s1", serverId: "two", projectId: "other" })
   set({ status: "loading" })
-  expect(texts(render())).toContain("Loading usage…")
+  expect(find(render(), "pending").label).toBe("Loading usage")
   expect(find(render(), "measure").value).toBe("responses")
   expect(find(render(), "daily")).toBeUndefined()
   expect(texts(render())).not.toContain("shared")
@@ -289,6 +289,70 @@ test("the chart, icon and disclosure use stable keys and respect reduced motion"
   expect(find(render(), JSON.stringify(["alpha", "shared"])).layout).toBe(false)
 })
 
+test("first load reserves the headline, tabs, map and plot without displaying fake readings", () => {
+  for (const width of [224, 392, 440, 700]) {
+    const { set, render, frame } = fixture()
+    set({ status: "loading" })
+    const pending = render(width)
+    expect(texts(pending).join(" ")).not.toMatch(/Loading|…|%|USD|shared/)
+    expect(find(pending, "pending").role).toBe("status")
+    expect(find(pending, "map").children[0].h).toBe(width >= 550 ? 96 : 88)
+    expect(nodes(find(pending, "breakdown")).some(n => n.onPress)).toBe(false)
+    expect(frame()).toBeUndefined()
+    set({ status: "ready", json: data })
+    const ready = render(width)
+    for (const key of ["headline", "map", "breakdown"]) {
+      expect(find(ready, key).opacity).toBeLessThan(1)
+    }
+    const layout = tree => [
+      tree.children.map(n => n.key),
+      find(tree, "headline").kind,
+      find(tree, "headline").children.map(n => n.h ?? n.minH),
+      find(tree, "chart").children.map(n => n?.key),
+      find(tree, "map").children[0].h,
+      (find(tree, "pending") ?? find(tree, "daily")).h,
+    ]
+    expect(layout(pending)).toEqual(layout(ready))
+    expect(find(ready, "pending")).toBeUndefined()
+  }
+})
+
+test("loading daily figures fades only the plot and refreshing it keeps the old readings opaque", () => {
+  const { render, set, frame, daily, advance } = fixture()
+  set({ status: "loading" })
+  find(render(), "measure").onChange({ value: "tokens" })
+  expect(find(render(), "measure").value).toBe("tokens")
+  daily(() => ({ status: "loading" }))
+  set({ status: "ready", json: data })
+  expect(find(render(), "headline").opacity).toBeLessThan(1)
+  advance(32)
+  const partial = find(render(), "headline").opacity
+  expect(partial).toBeLessThan(1)
+  expect(find(render(), "pending").label).toBe("Loading daily totals")
+  expect(texts(render()).join(" ")).not.toMatch(/Loading|…/)
+  expect(texts(render())).toContain("27.3K tokens")
+  const today = statsModule().period(now, 7).starts[6]
+  const complete = from => from === today ? dailyResult(20000, 0.012) : dailyResult(7330, 0.003)
+  daily(complete)
+  const plot = "plot-tokens-7-all"
+  expect(find(render(), plot).opacity).toBeLessThan(partial)
+  expect(find(render(), "headline").opacity).toBe(partial)
+  advance(110)
+  expect(find(render(), plot).opacity).toBeLessThan(1)
+  for (const key of ["map", "headline", "breakdown"]) expect(find(render(), key).opacity).toBe(1)
+  advance(150)
+  find(render(), "Refresh usage").onPress()
+  set({ status: "loading" })
+  expect(find(render(), plot).opacity).toBe(1)
+  set({ status: "ready", json: data })
+  daily(() => ({ status: "loading" }))
+  expect(find(render(), "pending")).toBeUndefined()
+  expect(find(render(), plot).opacity).toBe(1)
+  daily(complete)
+  expect(find(render(), plot).opacity).toBe(1)
+  expect(frame()).toBeUndefined()
+})
+
 test("uncached plots fade on the frame clock, stop on close and skip motion when requested", () => {
   const { set, render, panel, frame, advance, reduce } = fixture()
   function load() {
@@ -356,7 +420,7 @@ test("loading and failed daily reads leave the rest of the dashboard usable", ()
   const { render, daily, set } = fixture()
   find(render(), "measure").onChange({ value: "tokens" })
   daily(() => ({ status: "loading" }))
-  expect(texts(render())).toContain("Loading daily totals…")
+  expect(find(render(), "pending").label).toBe("Loading daily totals")
   expect(texts(render())).toContain("Tokens by model")
   daily(() => ({ status: "error" }))
   expect(texts(render())).toContain("Daily totals unavailable. Try refreshing.")
@@ -390,7 +454,7 @@ test("late usage on the same response updates bars, token categories and cost to
   daily(from => from === starts[6] ? today : from === starts[0] ? past : dailyResult(0, 0))
   bounded({ status: "loading" })
   find(render(), "measure").onChange({ value: "tokens" })
-  expect(texts(render())).toContain("Loading daily totals…")
+  expect(find(render(), "pending").label).toBe("Loading daily totals")
   bounded({ status: "ready", json: { data: corrected } })
   const tree = render()
   expect(texts(find(tree, "readout"))).toContain("130.5K tokens")
