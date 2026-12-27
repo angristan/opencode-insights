@@ -27,7 +27,7 @@ function fixture() {
   let time = now, frame
   const clock = class extends Date { static now() { return time } }
   const reads = [], opened = []
-  let dayResult, reduced = false
+  let dayResult, bounded, reduced = false
   let panel, command, generation = 0, version = 0, timer, dispose, visible = true
   let response = { status: "ready", json: { data } }
   let session = { id: "s1", projectId: "p/a&b", serverId: "one" }
@@ -58,7 +58,11 @@ function fixture() {
       Resource(path, version, options) {
         reads.push({ path, version, ...options })
         const params = new URL(path, "https://example.test").searchParams
-        if (params.has("to")) return dayResult(Number(params.get("from")), Number(params.get("to")))
+        if (params.has("to")) {
+          const from = Number(params.get("from")), to = Number(params.get("to"))
+          if (to === now && from < new Date(now).setHours(0, 0, 0, 0)) return bounded ?? response
+          return dayResult(from, to)
+        }
         return { ...response, generation }
       },
     },
@@ -99,7 +103,7 @@ function fixture() {
   return { panel, command, reads, opened, render,
     frame: () => frame, advance(ms) { time += ms; const tick = frame; frame = undefined; tick?.() },
     timer: () => timer, dispose, version: () => version, hide: () => { visible = false },
-    daily: fn => { dayResult = fn }, reduce: () => { reduced = true },
+    daily: fn => { dayResult = fn }, bounded: value => { bounded = value }, reduce: () => { reduced = true },
     route: value => { session = value },
     set: value => { response = value; generation++ },
   }
@@ -365,7 +369,32 @@ test("loading and failed daily reads leave the rest of the dashboard usable", ()
   expect(texts(render())).toContain("4.4K tokens")
 })
 
-test("a refreshed total rechecks changed history once and never plots inconsistent figures", () => {
+test("late usage on the same response updates bars, token categories and cost together", () => {
+  const { render, daily, bounded, reads } = fixture()
+  const { starts } = statsModule().period(now, 7)
+  const corrected = { ...data, cost: 0.035, tokens: {
+    input: 6034, output: 1285, reasoning: 206, cache: { read: 123009, write: 0 },
+  } }
+  const past = dailyResult(7330, 0.003)
+  past.json.data.tokens = { input: 2000, output: 300, reasoning: 30, cache: { read: 5000, write: 0 } }
+  const today = dailyResult(0, 0.032)
+  today.json.data.tokens = { input: 4034, output: 985, reasoning: 176, cache: { read: 118009, write: 0 } }
+  daily(from => from === starts[6] ? today : from === starts[0] ? past : dailyResult(0, 0))
+  bounded({ status: "loading" })
+  find(render(), "measure").onChange({ value: "tokens" })
+  expect(texts(render())).toContain("Loading daily totals…")
+  bounded({ status: "ready", json: { data: corrected } })
+  const tree = render()
+  expect(texts(find(tree, "readout"))).toContain("130.5K tokens")
+  expect(texts(tree)).toContain("123K tokens")
+  expect(reads.filter(r => r.path.includes("&to="))).toHaveLength(4)
+  find(tree, "daily").onPointerMove({ nx: 1 })
+  expect(texts(find(render(), "readout"))).toContain("123.2K tokens")
+  find(render(), "measure").onChange({ value: "cost" })
+  expect(texts(find(render(), "readout"))).toContain("$0.04 USD")
+})
+
+test("a refreshed total rechecks changed history once and uses the daily sum if drift persists", () => {
   const { render, daily, set, advance, timer, reads } = fixture()
   const { starts } = statsModule().period(now, 7)
   let input = 7330
@@ -378,15 +407,33 @@ test("a refreshed total rechecks changed history once and never plots inconsiste
   timer()()
   set({ status: "ready", json: { ...data, tokens: { ...data.tokens, input: 4400 } } })
   expect(find(render(), "daily").shapes[5].rect[3]).toBe(41.65)
-  const past = () => reads.filter(r => r.path.includes("&from=" + starts[0] + "&to="))
+  const past = () => reads.filter(r => r.path.includes("&from=" + starts[0] + "&to=" + starts[1]))
   expect(past()).toHaveLength(2)
   expect(past()[0].version).not.toEqual(past()[1].version)
   advance(60000)
   timer()()
   set({ status: "ready", json: { ...data, cost: 9 } })
-  expect(texts(render()).join(" ")).toContain("Daily figures don’t match the total")
-  expect(find(render(), "daily")).toBeUndefined()
+  expect(texts(find(render(), "readout"))).toContain("28.3K tokens")
+  expect(find(render(), "daily")).toBeDefined()
+  expect(texts(render()).join(" ")).toContain("Input 28.3K tokens")
+  expect(texts(render())).not.toContain("$9.00 USD")
+  find(render(), "measure").onChange({ value: "cost" })
+  expect(texts(find(render(), "readout"))).toContain("$0.02 USD")
   expect(past()).toHaveLength(3)
+})
+
+test("a failed range recheck keeps valid daily figures; a missing day is never counted as zero", () => {
+  const { render, daily, bounded, panel } = fixture()
+  const { starts } = statsModule().period(now, 7)
+  bounded({ status: "error" })
+  daily(from => from === starts[6] ? dailyResult(30000, 0.04) : dailyResult(0, 0))
+  find(render(), "measure").onChange({ value: "tokens" })
+  expect(texts(find(render(), "readout"))).toContain("30K tokens")
+  expect(find(render(), "daily")).toBeDefined()
+  panel.onFocus()
+  daily(() => ({ status: "error" }))
+  expect(texts(render())).toContain("Daily totals unavailable. Try refreshing.")
+  expect(find(render(), "daily")).toBeUndefined()
 })
 
 test("daily reads limit concurrency and include tokens on days without responses", () => {

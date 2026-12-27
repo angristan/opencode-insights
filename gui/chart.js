@@ -52,7 +52,6 @@ module.exports = function chart(data, daily, width, state, changed, format, moti
   const height = 114
   if (!values) {
     const message = !data ? "Loading usage…"
-      : daily.status === "mismatch" ? "Daily figures don’t match the total. Try refreshing."
       : daily.status === "error" ? "Daily totals unavailable. Try refreshing." : "Loading daily totals…"
     return ui.col({ key: "chart", gap: 8, w: "full" }, [picker, heading,
       ui.col({ key: "pending", h: height + 22, w: "full", align: "center", justify: "center" }, [

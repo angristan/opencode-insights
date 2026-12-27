@@ -237,13 +237,11 @@ module.exports = plugin.defineWindow(ctx => {
           serverId: session.serverId, path: base, period: state.period, version, revision,
         }, current, history)
         snapshot.daily = read()
-        // Deletions and late accounting can change past days. Retry their
-        // cached reads once per aggregate, even across asynchronous redraws.
-        if (snapshot.daily.status === "mismatch" && !snapshot.rechecked) {
-          snapshot.rechecked = true
+        if (snapshot.daily.status === "recheck") {
           revision++
           snapshot.daily = read()
         }
+        if (snapshot.daily.status === "ready") snapshot.data = snapshot.daily.data
       }
       const waiting = needsDays && (!snapshot.daily || snapshot.daily.status === "loading")
       const shown = waiting && snapshot.previous ? snapshot.previous : snapshot

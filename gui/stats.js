@@ -28,6 +28,14 @@ function count(n) {
   return Number.isSafeInteger(n) && n >= 0
 }
 
+function addTokens(target, source) {
+  target.input += source.input
+  target.output += source.output
+  target.reasoning += source.reasoning
+  target.cache.read += source.cache.read
+  target.cache.write += source.cache.write
+}
+
 function summarize(data, days) {
   if (!data || ![data.sessions, data.subagents, data.prompts, data.steps].every(count) ||
       !validTokens(data.tokens) || !Number.isFinite(data.cost) ||
@@ -52,11 +60,7 @@ function summarize(data, days) {
     }
     row.steps += item.steps
     row.cost += item.cost
-    row.tokens.input += item.tokens.input
-    row.tokens.output += item.tokens.output
-    row.tokens.reasoning += item.tokens.reasoning
-    row.tokens.cache.read += item.tokens.cache.read
-    row.tokens.cache.write += item.tokens.cache.write
+    addTokens(row.tokens, item.tokens)
     models.set(key, row)
   }
   return {
@@ -77,11 +81,11 @@ function dailyUsage(server, context, data, cache) {
   const { serverId, path, period, version } = context
   const { starts, days } = period
   const today = days.length - 1
-  const total = tokenTotal(data.tokens)
+  const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
   const values = new Array(days.length)
-  let pending = 0, tokens = 0, cost = 0
-  let failed = false
-  const reconciled = () => tokens === total && Math.abs(cost - data.cost) < 1e-8
+  let pending = 0, cost = 0
+  let failed = false, reused = false
+  const reconciled = () => tokenTotal(tokens) === tokenTotal(data.tokens) && Math.abs(cost - data.cost) < 1e-8
 
   function read(i) {
     const start = starts[i]
@@ -101,11 +105,12 @@ function dailyUsage(server, context, data, cache) {
         failed = true
         return
       }
-      row = { stamp, tokens: tokenTotal(value.tokens), cost: value.cost }
+      row = { stamp, version, tokens: value.tokens, cost: value.cost }
       cache.set(start, row)
     }
-    values[i] = row
-    tokens += row.tokens
+    if (row.version !== version) reused = true
+    values[i] = { tokens: tokenTotal(row.tokens), cost: row.cost }
+    addTokens(tokens, row.tokens)
     cost += row.cost
   }
 
@@ -116,6 +121,15 @@ function dailyUsage(server, context, data, cache) {
     if (data.daily[i].steps) read(i)
     else quiet.push(i)
   }
+  // The range filters by message creation time, but the server records
+  // usage at completion. Refresh the same interval before scanning quiet
+  // dates or invalidating history when today's response just finished.
+  if (!failed && !pending && !reconciled() && data.daily[today].steps && data.range?.to > starts[today]) {
+    const url = path + "&from=" + starts[0] + "&to=" + data.range.to
+    const result = server.Resource(url, version, { server: serverId })
+    if (result.status === "loading") return { status: "loading" }
+    if (result.status === "ready") data = summarize(result.json?.data ?? result.json, days) ?? data
+  }
   if (!failed && !pending) {
     if (reconciled()) {
       for (const i of quiet) values[i] = { tokens: 0, cost: 0 }
@@ -125,8 +139,10 @@ function dailyUsage(server, context, data, cache) {
   }
   if (failed) return { status: "error" }
   if (pending) return { status: "loading" }
-  if (!reconciled()) return { status: "mismatch" }
-  return { status: "ready", values }
+  if (!reconciled() && reused) return { status: "recheck" }
+  // Independent reads can still disagree. The bars and their breakdown
+  // always use the same complete set of daily measurements.
+  return { status: "ready", values, data: reconciled() ? data : { ...data, tokens, cost } }
 }
 
 module.exports = { period, summarize, tokenTotal, dailyUsage }
