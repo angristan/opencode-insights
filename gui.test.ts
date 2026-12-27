@@ -28,10 +28,20 @@ function fixture() {
   let panel, command, generation = 0, version = 0, timer, dispose, visible = true
   let response = { status: "ready", json: { data } }
   let session = { id: "s1", projectId: "p/a&b", serverId: "one" }
+  // Rune claims each child when its parent is built, even for discarded rows.
+  const placed = new WeakSet()
+  function stack(kind, props, children) {
+    for (const child of children) {
+      if (child == null) continue
+      if (placed.has(child)) throw new Error("a node can only be placed once")
+      placed.add(child)
+    }
+    return { kind, ...props, children }
+  }
   const ui = {
     text: (text, props) => ({ kind: "text", text, ...props }),
-    row: (props, children) => ({ kind: "row", ...props, children }),
-    col: (props, children) => ({ kind: "col", ...props, children }),
+    row: (props, children) => stack("row", props, children),
+    col: (props, children) => stack("col", props, children),
     icon: (icon, props) => ({ kind: "icon", icon, ...props }),
     box: props => ({ kind: "box", ...props }),
     canvas: props => ({ kind: "canvas", ...props }),
@@ -83,6 +93,18 @@ function nodes(node) {
 }
 function texts(node) { return nodes(node).map(n => n.text).filter(Boolean) }
 function find(node, key) { return nodes(node).find(n => n.key === key || n.label === key) }
+
+test("filters survive resizing across the wide layout breakpoint", () => {
+  const { render } = fixture()
+  find(render(224), "range").onChange({ value: "30" })
+  for (const width of [439, 440, 564, 224]) {
+    const toolbar = render(width).children[0]
+    expect(toolbar.kind).toBe(width >= 440 ? "row" : "col")
+    expect(find(toolbar, "range").value).toBe("30")
+    expect(find(toolbar, "scope").value).toBe("all")
+    expect(find(toolbar, "Refresh usage")).toBeDefined()
+  }
+})
 
 test("only the active dashboard requests aggregate stats from the routed server", () => {
   const { render, reads, opened, command, panel } = fixture()

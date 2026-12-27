@@ -167,10 +167,9 @@ module.exports = plugin.defineWindow(ctx => {
       ...button, label: "Refresh usage", help: "Refresh usage", w: 26, h: 26, align: "center", justify: "center",
       onPress: refresh,
     }, [ui.icon("refresh", { size: 14, color: "icon-base" })])
-    const controls = ui.row({ w: "full", align: "center", justify: "between" }, [range, reload])
-    return width < 400
-      ? ui.col({ gap: 10, w: "full" }, [projects, controls])
-      : ui.row({ w: "full", align: "center", justify: "between" }, [projects, range, reload])
+    const row = { w: "full", align: "center", justify: "between" }
+    if (width >= 400) return ui.row(row, [projects, range, reload])
+    return ui.col({ gap: 10, w: "full" }, [projects, ui.row(row, [range, reload])])
   }
 
   ctx.AddCommand({
